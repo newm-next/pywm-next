@@ -76,6 +76,9 @@ struct wm_view_layer {
     struct wl_listener surface_commit;
 };
 
+/* True for layer surfaces which do not want keyboard focus, false for any other view */
+bool wm_view_layer_refuses_keyboard(struct wm_view* view);
+
 void wm_view_layer_init(struct wm_view_layer* view, struct wm_server* server, struct wlr_layer_surface_v1* surface);
 
 

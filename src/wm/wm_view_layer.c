@@ -410,6 +410,13 @@ static void wm_view_layer_get_offset(struct wm_view* super, int* offset_x, int* 
     *offset_y = 0;
 }
 
+bool wm_view_layer_refuses_keyboard(struct wm_view* super){
+    if(super->vtable != &wm_view_layer_vtable) return false;
+
+    struct wm_view_layer* view = wm_cast(wm_view_layer, super);
+    return view->wlr_layer_surface->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+}
+
 static void wm_view_layer_focus(struct wm_view* super, struct wm_seat* seat){
     struct wm_view_layer* view = wm_cast(wm_view_layer, super);
     wm_seat_focus_surface(seat, view->wlr_layer_surface->surface);

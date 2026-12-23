@@ -2,7 +2,6 @@
 
 #include <assert.h>
 #include <stdlib.h>
-#include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_primary_selection.h>
@@ -10,6 +9,7 @@
 #include "wm/wm.h"
 #include "wm/wm_util.h"
 #include "wm/wm_seat.h"
+#include "wm/wm_view_layer.h"
 #include "wm/wm_view.h"
 #include "wm/wm_server.h"
 #include "wm/wm_keyboard.h"
@@ -223,17 +223,14 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
         return;
     }
 
-    /* Bars, notifications, ... - whatever is focused keeps the keyboard while the pointer is on them */
-    if(surface){
-        struct wlr_layer_surface_v1* layer = wlr_layer_surface_v1_try_from_wlr_surface(wlr_surface_get_root_surface(surface));
-        if(layer && layer->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) return;
-    }
-
     struct wm_view* prev_view = NULL;
     if(prev) prev_view = wm_server_view_for_surface(seat->wm_server, prev);
 
     struct wm_view* view = NULL;
     if(surface) view = wm_server_view_for_surface(seat->wm_server, surface);
+
+    /* Bars, notifications, ... and their menus - whatever is focused keeps the keyboard while the pointer is on them */
+    if(view && wm_view_layer_refuses_keyboard(view)) return;
 
     if(prev_view && view && prev_view == view){
         return;
