@@ -214,6 +214,9 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
         if(keyboard){
             wlr_seat_keyboard_notify_enter(seat->wlr_seat, surface,
                     keyboard->keycodes, keyboard->num_keycodes, &keyboard->modifiers);
+        }else{
+            /* No keyboard right now (e.g. unplugged) - still move the focus, otherwise the next one types into the previous surface */
+            wlr_seat_keyboard_notify_enter(seat->wlr_seat, surface, NULL, 0, NULL);
         }
     }else{
         wlr_seat_keyboard_clear_focus(seat->wlr_seat);
