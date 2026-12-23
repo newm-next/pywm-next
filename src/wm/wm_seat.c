@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/util/log.h>
@@ -181,6 +182,13 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
     if(prev == surface){
         return;
     }
+
+    /* Bars, notifications, ... - whatever is focused keeps the keyboard while the pointer is on them */
+    if(surface){
+        struct wlr_layer_surface_v1* layer = wlr_layer_surface_v1_try_from_wlr_surface(wlr_surface_get_root_surface(surface));
+        if(layer && layer->current.keyboard_interactive == ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) return;
+    }
+
     struct wm_view* prev_view = NULL;
     if(prev) prev_view = wm_server_view_for_surface(seat->wm_server, prev);
 
