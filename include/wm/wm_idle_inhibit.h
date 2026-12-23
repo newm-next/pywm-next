@@ -17,6 +17,7 @@ void wm_idle_inhibitor_init(struct wm_idle_inhibitor* inhibitor, struct wm_idle_
 void wm_idle_inhibitor_destroy(struct wm_idle_inhibitor* inhibitor);
 
 struct wm_idle_inhibit {
+    int n_inhibitors;
     struct wm_server* wm_server;
 
     struct wlr_idle_inhibit_manager_v1* wlr_idle_inhibit_manager;

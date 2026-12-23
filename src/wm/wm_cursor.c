@@ -4,6 +4,7 @@
 #include <wayland-server.h>
 #include <assert.h>
 #include <wlr/util/log.h>
+#include <wlr/util/region.h>
 #include "wm/wm_cursor.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_layout.h"
@@ -19,25 +20,58 @@
 /*
  * Callbacks
  */
+static void send_relative_motion(struct wm_cursor* cursor, uint32_t time_msec, double dx, double dy, double unaccel_dx, double unaccel_dy){
+    wlr_relative_pointer_manager_v1_send_relative_motion(cursor->relative_pointer_manager, cursor->wm_seat->wlr_seat,
+            (uint64_t)time_msec * 1000, dx, dy, unaccel_dx, unaccel_dy);
+}
+
+/*
+ * Returns false if the cursor must not move at all, possibly restricts the movement otherwise
+ */
+static bool apply_constraint(struct wm_cursor* cursor, double* dx, double* dy){
+    struct wlr_pointer_constraint_v1* constraint = cursor->constraint;
+    if(!constraint) return true;
+    if(constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED) return false;
+
+    struct wlr_surface* surface;
+    double sx, sy, scale_x, scale_y;
+    wm_server_surface_at(cursor->wm_seat->wm_server, cursor->wlr_cursor->x, cursor->wlr_cursor->y, &surface, &sx, &sy, &scale_x, &scale_y);
+    if(surface != constraint->surface) return true;
+
+    double sx_confined, sy_confined;
+    if(wlr_region_confine(&constraint->region, sx, sy, sx + *dx / scale_x, sy + *dy / scale_y, &sx_confined, &sy_confined)){
+        *dx = (sx_confined - sx) * scale_x;
+        *dy = (sy_confined - sy) * scale_y;
+    }
+    return true;
+}
+
 static void handle_motion(struct wl_listener* listener, void* data){
     struct wm_cursor* cursor = wl_container_of(listener, cursor, motion);
     struct wlr_pointer_motion_event* event = data;
+    wm_seat_notify_activity(cursor->wm_seat);
 
     clock_t t_msec = clock() * 1000 / CLOCKS_PER_SEC;
     cursor->msec_delta = event->time_msec - t_msec;
 
-    wlr_cursor_move(cursor->wlr_cursor, &event->pointer->base, event->delta_x, event->delta_y);
+    double dx = event->delta_x;
+    double dy = event->delta_y;
+    bool moves = apply_constraint(cursor, &dx, &dy);
+
+    if(moves) wlr_cursor_move(cursor->wlr_cursor, &event->pointer->base, dx, dy);
     if(wm_callback_motion(event->delta_x, event->delta_y, cursor->wlr_cursor->x, cursor->wlr_cursor->y, event->time_msec)){
-        wlr_cursor_move(cursor->wlr_cursor, &event->pointer->base, -event->delta_x, -event->delta_y);
+        if(moves) wlr_cursor_move(cursor->wlr_cursor, &event->pointer->base, -dx, -dy);
         return;
     }
 
-    wm_cursor_update(cursor);
+    send_relative_motion(cursor, event->time_msec, event->delta_x, event->delta_y, event->unaccel_dx, event->unaccel_dy);
+    if(moves) wm_cursor_update(cursor);
 }
 
 static void handle_motion_absolute(struct wl_listener* listener, void* data){
     struct wm_cursor* cursor = wl_container_of(listener, cursor, motion_absolute);
     struct wlr_pointer_motion_absolute_event* event = data;
+    wm_seat_notify_activity(cursor->wm_seat);
 
     double lx, ly;
     wlr_cursor_absolute_to_layout_coords(cursor->wlr_cursor, &event->pointer->base, event->x, event->y, &lx, &ly);
@@ -49,13 +83,62 @@ static void handle_motion_absolute(struct wl_listener* listener, void* data){
         return;
     }
 
+    send_relative_motion(cursor, event->time_msec, dx, dy, dx, dy);
+    if(!apply_constraint(cursor, &dx, &dy)) return;
+
     wlr_cursor_move(cursor->wlr_cursor, &event->pointer->base, dx, dy);
     wm_cursor_update(cursor);
+}
+
+static void handle_new_constraint(struct wl_listener* listener, void* data){
+    struct wm_cursor* cursor = wl_container_of(listener, cursor, new_constraint);
+    wm_cursor_update_constraint(cursor);
+}
+
+static void set_constraint(struct wm_cursor* cursor, struct wlr_pointer_constraint_v1* constraint){
+    struct wlr_pointer_constraint_v1* previous = cursor->constraint;
+
+    wl_list_remove(&cursor->constraint_destroy.link);
+    wl_list_init(&cursor->constraint_destroy.link);
+    cursor->constraint = constraint;
+
+    if(constraint){
+        wl_signal_add(&constraint->events.destroy, &cursor->constraint_destroy);
+    }
+
+    /* Possibly destroys previous */
+    if(previous) wlr_pointer_constraint_v1_send_deactivated(previous);
+    if(constraint) wlr_pointer_constraint_v1_send_activated(constraint);
+}
+
+static void handle_constraint_destroy(struct wl_listener* listener, void* data){
+    struct wm_cursor* cursor = wl_container_of(listener, cursor, constraint_destroy);
+    struct wlr_pointer_constraint_v1* constraint = data;
+
+    wl_list_remove(&cursor->constraint_destroy.link);
+    wl_list_init(&cursor->constraint_destroy.link);
+    cursor->constraint = NULL;
+
+    /* Where the client had been displaying its own cursor */
+    if(constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED && constraint->current.cursor_hint.enabled){
+        struct wlr_surface* surface;
+        double sx, sy, scale_x, scale_y;
+        wm_server_surface_at(cursor->wm_seat->wm_server, cursor->wlr_cursor->x, cursor->wlr_cursor->y, &surface, &sx, &sy, &scale_x, &scale_y);
+        if(surface == constraint->surface){
+            double hx = constraint->current.cursor_hint.x;
+            double hy = constraint->current.cursor_hint.y;
+            wlr_cursor_warp(cursor->wlr_cursor, NULL,
+                    cursor->wlr_cursor->x + (hx - sx) * scale_x,
+                    cursor->wlr_cursor->y + (hy - sy) * scale_y);
+            wlr_seat_pointer_warp(cursor->wm_seat->wlr_seat, hx, hy);
+        }
+    }
 }
 
 static void handle_button(struct wl_listener* listener, void* data){
     struct wm_cursor* cursor = wl_container_of(listener, cursor, button);
     struct wlr_pointer_button_event* event = data;
+    wm_seat_notify_activity(cursor->wm_seat);
 
     if(wm_callback_button(event)){
         wm_seat_kill_seatop(cursor->wm_seat);
@@ -68,6 +151,7 @@ static void handle_button(struct wl_listener* listener, void* data){
 static void handle_axis(struct wl_listener* listener, void* data){
     struct wm_cursor* cursor = wl_container_of(listener, cursor, axis);
     struct wlr_pointer_axis_event* event = data;
+    wm_seat_notify_activity(cursor->wm_seat);
 
     if(wm_callback_axis(event)){
         return;
@@ -91,6 +175,7 @@ static void handle_pointer_pinch_begin(struct wl_listener *listener, void *data)
     struct wm_cursor *cursor = wl_container_of(
             listener, cursor, pinch_begin);
     struct wlr_pointer_pinch_begin_event *event = data;
+    wm_seat_notify_activity(cursor->wm_seat);
 
     if(wm_callback_gesture_pinch_begin(event)){
         return;
@@ -136,6 +221,7 @@ static void handle_pointer_swipe_begin(struct wl_listener *listener, void *data)
     struct wm_cursor *cursor = wl_container_of(
             listener, cursor, swipe_begin);
     struct wlr_pointer_swipe_begin_event *event = data;
+    wm_seat_notify_activity(cursor->wm_seat);
 
     if(wm_callback_gesture_swipe_begin(event)){
         return;
@@ -181,6 +267,7 @@ static void handle_pointer_swipe_end(struct wl_listener *listener, void *data) {
  */
 void wm_cursor_init(struct wm_cursor* cursor, struct wm_seat* seat, struct wm_layout* layout){
     cursor->wm_seat = seat;
+    cursor->image = WM_CURSOR_DEFAULT_IMAGE;
 
     cursor->wlr_cursor = wlr_cursor_create();
     assert(cursor->wlr_cursor);
@@ -225,6 +312,17 @@ void wm_cursor_init(struct wm_cursor* cursor, struct wm_seat* seat, struct wm_la
     cursor->swipe_started = false;
     cursor->pinch_started = false;
 
+    struct wl_display* display = cursor->wm_seat->wm_server->wl_display;
+    cursor->relative_pointer_manager = wlr_relative_pointer_manager_v1_create(display);
+    cursor->pointer_constraints = wlr_pointer_constraints_v1_create(display);
+    assert(cursor->relative_pointer_manager && cursor->pointer_constraints);
+    cursor->new_constraint.notify = handle_new_constraint;
+    wl_signal_add(&cursor->pointer_constraints->events.new_constraint, &cursor->new_constraint);
+
+    cursor->constraint = NULL;
+    wl_list_init(&cursor->constraint_destroy.link);
+    cursor->constraint_destroy.notify = handle_constraint_destroy;
+
     cursor->cursor_visible = 0;
 }
 
@@ -239,6 +337,8 @@ void wm_cursor_destroy(struct wm_cursor* cursor) {
     wl_list_remove(&cursor->axis.link);
     wl_list_remove(&cursor->frame.link);
     wl_list_remove(&cursor->surface_destroy.link);
+    wl_list_remove(&cursor->new_constraint.link);
+    wl_list_remove(&cursor->constraint_destroy.link);
 
     wl_list_remove(&cursor->pinch_begin.link);
     wl_list_remove(&cursor->pinch_update.link);
@@ -272,6 +372,25 @@ void wm_cursor_update(struct wm_cursor* cursor){
     }
 }
 
+void wm_cursor_update_constraint(struct wm_cursor* cursor){
+    struct wlr_seat* seat = cursor->wm_seat->wlr_seat;
+    struct wlr_surface* pointer = seat->pointer_state.focused_surface;
+    struct wlr_surface* keyboard = seat->keyboard_state.focused_surface;
+
+    struct wlr_pointer_constraint_v1* constraint = NULL;
+    if(pointer && keyboard && wlr_surface_get_root_surface(pointer) == wlr_surface_get_root_surface(keyboard)){
+        constraint = wlr_pointer_constraints_v1_constraint_for_surface(cursor->pointer_constraints, pointer, seat);
+
+        struct wlr_pointer_constraint_v1* other;
+        wl_list_for_each(other, &cursor->pointer_constraints->constraints, link){
+            if(constraint) break;
+            if(other->seat == seat && wlr_surface_get_root_surface(other->surface) == wlr_surface_get_root_surface(pointer)) constraint = other;
+        }
+    }
+
+    if(constraint != cursor->constraint) set_constraint(cursor, constraint);
+}
+
 void wm_cursor_set_visible(struct wm_cursor* cursor, int visible){
     cursor->cursor_visible = visible;
 
@@ -281,7 +400,7 @@ void wm_cursor_set_visible(struct wm_cursor* cursor, int visible){
                 cursor->client_image.hotspot_x,
                 cursor->client_image.hotspot_y);
     }else{
-        wm_cursor_set_image(cursor, WM_CURSOR_DEFAULT_IMAGE);
+        wm_cursor_set_image(cursor, cursor->image);
     }
 }
 
@@ -294,8 +413,9 @@ void wm_cursor_set_image(struct wm_cursor* cursor, const char* image){
     wl_list_remove(&cursor->surface_destroy.link);
     wl_list_init(&cursor->surface_destroy.link);
     cursor->client_image.surface = NULL;
+    cursor->image = image;
 
-    if(!cursor->cursor_visible){
+    if(!cursor->cursor_visible || !image){
         wlr_cursor_unset_image(cursor->wlr_cursor);
     }else{
         wlr_cursor_set_xcursor(cursor->wlr_cursor, cursor->wlr_xcursor_manager, image);

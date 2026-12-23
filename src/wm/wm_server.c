@@ -14,6 +14,8 @@
 #include <wlr/render/allocator.h>
 #include <wlr/config.h>
 #include <wlr/types/wlr_data_control_v1.h>
+#include <wlr/types/wlr_ext_data_control_v1.h>
+#include <wlr/types/wlr_presentation_time.h>
 #include <wlr/types/wlr_export_dmabuf_v1.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include <wlr/types/wlr_xcursor_manager.h>
@@ -52,6 +54,22 @@
 /*
  * Callbacks
  */
+static void handle_request_activate(struct wl_listener* listener, void* data){
+    struct wm_server* server = wl_container_of(listener, server, request_activate);
+    struct wlr_xdg_activation_v1_request_activate_event* event = data;
+
+    /* Only on behalf of the user: the token has to stem from an input event */
+    if(!event->token->seat){
+        wlr_log(WLR_DEBUG, "Server: Ignoring activation request without user interaction");
+        return;
+    }
+
+    struct wm_view* view = wm_server_view_for_surface(server, event->surface);
+    if(view && view->mapped){
+        wm_callback_view_event(view, "request_activate");
+    }
+}
+
 static void handle_new_input(struct wl_listener* listener, void* data){
     wlr_log(WLR_DEBUG, "Server: New input");
 
@@ -405,6 +423,11 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     wlr_export_dmabuf_manager_v1_create(server->wl_display);
     wlr_screencopy_manager_v1_create(server->wl_display);
     wlr_data_control_manager_v1_create(server->wl_display);
+    wlr_ext_data_control_manager_v1_create(server->wl_display, 1);
+    wlr_presentation_create(server->wl_display, server->wlr_backend, 2);
+    server->wlr_idle_notifier = wlr_idle_notifier_v1_create(server->wl_display);
+    server->wlr_xdg_activation = wlr_xdg_activation_v1_create(server->wl_display);
+    assert(server->wlr_idle_notifier && server->wlr_xdg_activation);
     wlr_primary_selection_v1_device_manager_create(server->wl_display);
     server->wlr_gamma_control_manager = wlr_gamma_control_manager_v1_create(server->wl_display);
     assert(server->wlr_gamma_control_manager);
@@ -467,6 +490,9 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->new_output.notify = handle_new_output;
     wl_signal_add(&server->wlr_backend->events.new_output, &server->new_output);
 
+    server->request_activate.notify = handle_request_activate;
+    wl_signal_add(&server->wlr_xdg_activation->events.request_activate, &server->request_activate);
+
     server->new_xdg_toplevel.notify = handle_new_xdg_toplevel;
     wl_signal_add(&server->wlr_xdg_shell->events.new_toplevel, &server->new_xdg_toplevel);
 
@@ -528,6 +554,7 @@ void wm_server_destroy(struct wm_server* server){
     wl_list_remove(&server->new_server_decoration.link);
     wl_list_remove(&server->new_xdg_decoration.link);
     wl_list_remove(&server->set_gamma.link);
+    wl_list_remove(&server->request_activate.link);
     wl_event_source_remove(server->callback_timer);
 
 #ifdef WM_HAS_XWAYLAND

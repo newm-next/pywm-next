@@ -11,6 +11,8 @@
 #include <wlr/types/wlr_virtual_keyboard_v1.h>
 #include <wlr/types/wlr_virtual_pointer_v1.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
+#include <wlr/types/wlr_idle_notify_v1.h>
+#include <wlr/types/wlr_xdg_activation_v1.h>
 
 struct wm_config;
 struct wm_seat;
@@ -45,6 +47,8 @@ struct wm_server{
     struct wlr_virtual_pointer_manager_v1* wlr_virtual_pointer_manager;
     struct wlr_layer_shell_v1* wlr_layer_shell;
     struct wlr_gamma_control_manager_v1* wlr_gamma_control_manager;
+    struct wlr_idle_notifier_v1* wlr_idle_notifier;
+    struct wlr_xdg_activation_v1* wlr_xdg_activation;
 
     struct wm_renderer* wm_renderer;
     struct wm_seat* wm_seat;
@@ -65,6 +69,7 @@ struct wm_server{
     struct wl_listener xwayland_ready;
     struct wl_listener new_xwayland_surface;
     struct wl_listener set_gamma;
+    struct wl_listener request_activate;
     struct wl_listener session_active;
 
     struct wl_list wm_backend_listeners; // wm_backend_listener::link

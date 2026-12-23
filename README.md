@@ -53,6 +53,24 @@ If meson fails with `No module named 'mesonbuild'` (meson installed by the distr
 
 In case of issues, clone the repo and execute `git submodule update --init --recursive && meson setup build && ninja -C build` in order to debug.
 
+## Wayland protocols
+
+Besides the core protocol and `xdg-shell`:
+
+| For                          | Protocols                                                                                         |
+|------------------------------|---------------------------------------------------------------------------------------------------|
+| Bars, launchers, ...         | `wlr-layer-shell`                                                                                 |
+| Games, virtual machines      | `pointer-constraints`, `relative-pointer`                                                         |
+| Cursor, touchpad             | `cursor-shape`, `pointer-gestures`                                                                |
+| Focusing on behalf of the user | `xdg-activation` (event `request_activate` of the view, only with a token stemming from input)  |
+| Clipboard                    | `primary-selection`, `ext-data-control`, `wlr-data-control`                                       |
+| Idle                         | `idle-inhibit`, `ext-idle-notify`                                                                 |
+| Screenshots, recording       | `wlr-screencopy`, `wlr-export-dmabuf`                                                             |
+| Rendering                    | `linux-dmabuf`, `viewporter`, `presentation-time`                                                 |
+| Outputs                      | `xdg-output`, `wlr-gamma-control`                                                                 |
+| Virtual input                | `virtual-keyboard`, `wlr-virtual-pointer`                                                         |
+| Decorations                  | `xdg-decoration`, `kde-server-decoration`                                                         |
+
 ## Configuration
 
 Configuration is handled via key-value pairs given to the `PyWM` contructor:

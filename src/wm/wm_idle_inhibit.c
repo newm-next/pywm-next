@@ -31,6 +31,8 @@ void wm_idle_inhibitor_init(struct wm_idle_inhibitor* inhibitor, struct wm_idle_
         wm_view_set_inhibiting_idle(inhibitor->view, true);
     }
 
+    parent->n_inhibitors++;
+    wlr_idle_notifier_v1_set_inhibited(parent->wm_server->wlr_idle_notifier, true);
 }
 
 void wm_idle_inhibitor_destroy(struct wm_idle_inhibitor* inhibitor){
@@ -44,6 +46,9 @@ void wm_idle_inhibitor_destroy(struct wm_idle_inhibitor* inhibitor){
             break;
         }
     }
+
+    inhibitor->parent->n_inhibitors--;
+    wlr_idle_notifier_v1_set_inhibited(inhibitor->parent->wm_server->wlr_idle_notifier, inhibitor->parent->n_inhibitors > 0);
 }
 
 static void handle_new_idle_inhibitor(struct wl_listener* listener, void* data){

@@ -7,6 +7,7 @@
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
 
+#include <wlr/types/wlr_presentation_time.h>
 #include "wm/wm_view.h"
 #include "wm/wm_seat.h"
 #include "wm/wm_output.h"
@@ -133,6 +134,7 @@ static void render_surface(struct wlr_surface *surface, int sx, int sy,
                                   corner_radius, rdata->lock_perc);
 
     /* Notify client */
+    wlr_presentation_surface_textured_on_output(surface, output->wlr_output);
     wlr_surface_send_frame_done(surface, &rdata->when);
 }
 

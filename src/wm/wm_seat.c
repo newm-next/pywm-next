@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
+#include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/util/log.h>
@@ -58,25 +59,50 @@ static void handle_request_set_primary_selection(struct wl_listener* listener, v
     wlr_seat_set_primary_selection(seat->wlr_seat, event->source, event->serial);
 }
 
+/* Following sway */
+static bool has_pointer_focus(struct wm_seat* seat, struct wlr_seat_client* client){
+    struct wlr_surface* focused = seat->wlr_seat->pointer_state.focused_surface;
+    return focused && wl_resource_get_client(focused->resource) == client->client;
+}
+
 static void handle_request_set_cursor(struct wl_listener* listener, void* data){
     struct wm_seat* seat = wl_container_of(listener, seat, request_set_cursor);
     struct wlr_seat_pointer_request_set_cursor_event* event = data;
 
-    /* Following sway */
-	struct wl_client *focused_client = NULL;
-	struct wlr_surface *focused_surface = seat->wlr_seat->pointer_state.focused_surface;
-	if (focused_surface != NULL) {
-		focused_client = wl_resource_get_client(focused_surface->resource);
-	}
+    if(!has_pointer_focus(seat, event->seat_client)){
+        wlr_log(WLR_DEBUG, "Denying request to set cursor from unfocused client");
+        return;
+    }
 
-	if (focused_client == NULL ||
-			event->seat_client->client != focused_client) {
-		wlr_log(WLR_DEBUG, "Denying request to set cursor from unfocused client");
-		return;
-	}
+    if(event->surface){
+        wm_cursor_set_image_surface(seat->wm_cursor, event->surface, event->hotspot_x, event->hotspot_y);
+    }else{
+        /* The client wants no cursor, e.g. a game or while typing */
+        wm_cursor_set_image(seat->wm_cursor, NULL);
+    }
+}
 
-    wm_cursor_set_image_surface(seat->wm_cursor, event->surface, event->hotspot_x, event->hotspot_y);
+static void handle_request_set_shape(struct wl_listener* listener, void* data){
+    struct wm_seat* seat = wl_container_of(listener, seat, request_set_shape);
+    struct wlr_cursor_shape_manager_v1_request_set_shape_event* event = data;
 
+    if(event->device_type != WLR_CURSOR_SHAPE_MANAGER_V1_DEVICE_TYPE_POINTER) return;
+    if(!has_pointer_focus(seat, event->seat_client)){
+        wlr_log(WLR_DEBUG, "Denying request to set cursor shape from unfocused client");
+        return;
+    }
+
+    wm_cursor_set_image(seat->wm_cursor, wlr_cursor_shape_v1_name(event->shape));
+}
+
+static void handle_pointer_focus_change(struct wl_listener* listener, void* data){
+    struct wm_seat* seat = wl_container_of(listener, seat, pointer_focus_change);
+    wm_cursor_update_constraint(seat->wm_cursor);
+}
+
+static void handle_keyboard_focus_change(struct wl_listener* listener, void* data){
+    struct wm_seat* seat = wl_container_of(listener, seat, keyboard_focus_change);
+    wm_cursor_update_constraint(seat->wm_cursor);
 }
 
 static void handle_destroy(struct wl_listener* listener, void* data){
@@ -114,6 +140,17 @@ void wm_seat_init(struct wm_seat* seat, struct wm_server* server, struct wm_layo
     seat->request_set_cursor.notify = handle_request_set_cursor;
     wl_signal_add(&seat->wlr_seat->events.request_set_cursor, &seat->request_set_cursor);
 
+    struct wlr_cursor_shape_manager_v1* cursor_shape_manager = wlr_cursor_shape_manager_v1_create(server->wl_display, 1);
+    assert(cursor_shape_manager);
+    seat->request_set_shape.notify = handle_request_set_shape;
+    wl_signal_add(&cursor_shape_manager->events.request_set_shape, &seat->request_set_shape);
+
+    seat->pointer_focus_change.notify = handle_pointer_focus_change;
+    wl_signal_add(&seat->wlr_seat->pointer_state.events.focus_change, &seat->pointer_focus_change);
+
+    seat->keyboard_focus_change.notify = handle_keyboard_focus_change;
+    wl_signal_add(&seat->wlr_seat->keyboard_state.events.focus_change, &seat->keyboard_focus_change);
+
     seat->destroy.notify = handle_destroy;
     wl_signal_add(&seat->wlr_seat->events.destroy, &seat->destroy);
 }
@@ -124,6 +161,9 @@ void wm_seat_destroy(struct wm_seat* seat) {
     wl_list_remove(&seat->request_set_selection.link);
     wl_list_remove(&seat->request_set_primary_selection.link);
     wl_list_remove(&seat->request_set_cursor.link);
+    wl_list_remove(&seat->request_set_shape.link);
+    wl_list_remove(&seat->pointer_focus_change.link);
+    wl_list_remove(&seat->keyboard_focus_change.link);
     wl_list_remove(&seat->destroy.link);
 
     wm_cursor_destroy(seat->wm_cursor);
@@ -232,6 +272,10 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
     }
 
 
+}
+
+void wm_seat_notify_activity(struct wm_seat* seat){
+    wlr_idle_notifier_v1_notify_activity(seat->wm_server->wlr_idle_notifier, seat->wlr_seat);
 }
 
 void wm_seat_dispatch_key(struct wm_seat* seat, struct wlr_keyboard* wlr_keyboard, struct wlr_keyboard_key_event* event){
