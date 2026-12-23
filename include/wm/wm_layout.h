@@ -7,6 +7,7 @@
 #include <wlr/types/wlr_output_layout.h>
 
 struct wm_server;
+struct wlr_surface;
 struct wm_view;
 struct wm_content;
 struct wm_output;
@@ -16,6 +17,16 @@ struct wm_layout {
 
     struct wlr_output_layout* wlr_output_layout;
     struct wl_list wm_outputs; // wm_output::link
+
+    /*
+     * wlroots destroys all DRM outputs as soon as the session becomes inactive (VT switch, suspend)
+     * and creates them again afterwards. This is hidden from python: Outputs are kept here in the
+     * meantime, and python is only notified if there is an actual difference in the end.
+     */
+    bool paused;
+    struct wl_list wm_outputs_paused; // wm_output::link
+    double paused_cursor_x;
+    double paused_cursor_y;
 
     struct wl_listener change;
 
@@ -30,6 +41,12 @@ void wm_layout_add_output(struct wm_layout* layout, struct wlr_output* output);
 void wm_layout_remove_output(struct wm_layout* layout, struct wm_output* output);
 
 void wm_layout_reconfigure(struct wm_layout* layout);
+
+/* Session is active again and outputs have been recreated */
+void wm_layout_resume(struct wm_layout* layout);
+
+/* Find by key, or (if not NULL) by wlr_output - includes outputs currently paused */
+struct wm_output* wm_layout_find_output(struct wm_layout* layout, int key, struct wlr_output* wlr_output);
 
 /* Damage whole output layout */
 void wm_layout_damage_whole(struct wm_layout* layout);

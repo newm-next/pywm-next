@@ -20,6 +20,9 @@
 
 struct wm_view_vtable wm_view_xdg_vtable;
 
+static void deco_handle_destroy(struct wl_listener* listener, void* data);
+static void server_deco_handle_destroy(struct wl_listener* listener, void* data);
+
 /*
  * Debug all relevant size / resize information for given app_id
  */
@@ -53,7 +56,6 @@ static void subsurface_handle_unmap(struct wl_listener* listener, void* data){
 static void subsurface_handle_destroy(struct wl_listener* listener, void* data){
     struct wm_xdg_subsurface* subsurface = wl_container_of(listener, subsurface, destroy);
     wm_xdg_subsurface_destroy(subsurface);
-    free(subsurface);
 }
 
 static void subsurface_handle_new_subsurface(struct wl_listener* listener, void* data){
@@ -124,10 +126,44 @@ static void popup_handle_new_subsurface(struct wl_listener* listener, void* data
     wl_list_insert(&popup->subsurfaces, &subsurface->link);
 }
 
+static void popup_unconstrain(struct wm_popup_xdg* popup){
+    int width, height;
+    wm_view_get_size(&popup->toplevel->super, &width, &height);
+
+    if(popup->toplevel->constrain_popups_to_toplevel){
+        struct wlr_box box = {
+            .x = 0,
+            .y = 0,
+            .width = width,
+            .height = height
+        };
+        wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
+    }else{
+        struct wlr_box output_box;
+        wlr_output_layout_get_box(
+                popup->toplevel->super.super.wm_server->wm_layout->wlr_output_layout, NULL, &output_box);
+
+        double x_scale = width / popup->toplevel->super.super.display_width;
+        double y_scale = height / popup->toplevel->super.super.display_height;
+        struct wlr_box box = {
+            .x = output_box.x -popup->toplevel->super.super.display_x * x_scale,
+            .y = output_box.y -popup->toplevel->super.super.display_y * y_scale,
+            .width = output_box.width * x_scale,
+            .height = output_box.height * y_scale
+        };
+        wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
+    }
+}
+
 static void popup_handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_popup_xdg* popup = wl_container_of(listener, popup, surface_commit);
 
     if(!popup->toplevel) return;
+
+    if(popup->wlr_xdg_popup->base->initial_commit){
+        /* Also sends the initial configure */
+        popup_unconstrain(popup);
+    }
 
     wm_layout_damage_from(
             popup->toplevel->super.super.wm_server->wm_layout,
@@ -156,8 +192,19 @@ static void handle_unmap(struct wl_listener* listener, void* data){
     wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
 
+static void destroy_popups(struct wm_view_xdg* view){
+    struct wlr_xdg_popup* popup, *tmp;
+    wl_list_for_each_safe(popup, tmp, &view->wlr_xdg_surface->popups, link){
+        wlr_xdg_popup_destroy(popup);
+    }
+}
+
 static void handle_destroy(struct wl_listener* listener, void* data){
     struct wm_view_xdg* view = wl_container_of(listener, view, destroy);
+
+    /* wlroots destroys these only after the toplevel - they reference the view, however */
+    destroy_popups(view);
+
     wm_callback_destroy_view(&view->super);
     wm_content_destroy(&view->super.super);
     free(view);
@@ -180,6 +227,16 @@ static void handle_new_subsurface(struct wl_listener* listener, void* data){
     struct wm_xdg_subsurface* subsurface = calloc(1, sizeof(struct wm_xdg_subsurface));
     wm_xdg_subsurface_init(subsurface, view, wlr_subsurface);
     wl_list_insert(&view->subsurfaces, &subsurface->link);
+}
+
+/*
+ * wlroots allows configures only from the initial commit on until unmapped - in the
+ * meantime the scheduled state is kept and sent out with the next initial commit
+ */
+static void schedule_configure(struct wm_view_xdg* view){
+    if(view->wlr_xdg_surface->initialized){
+        wlr_xdg_surface_schedule_configure(view->wlr_xdg_surface);
+    }
 }
 
 static bool possibly_update_size(struct wm_view_xdg* view){
@@ -263,6 +320,11 @@ static void handle_surface_commit(struct wl_listener* listener, void* data){
         update = true;
     }
 
+    if(view->wlr_xdg_surface->initial_commit){
+        /* Client is waiting for this, no matter if anything has changed */
+        schedule_configure(view);
+    }
+
 #ifdef DEBUG_SIZE
     const char *title, *app_id, *role;
     wm_view_get_info(&view->super, &title, &app_id, &role);
@@ -292,6 +354,9 @@ static void handle_fullscreen(struct wl_listener* listener, void* data){
     }else{
         wm_callback_view_event(&view->super, "request_nofullscreen");
     }
+
+    /* Always needs an answer */
+    schedule_configure(view);
 }
 
 static void handle_move(struct wl_listener* listener, void* data){
@@ -316,6 +381,9 @@ static void handle_maximize(struct wl_listener* listener, void* data){
     struct wm_view_xdg* view = wl_container_of(listener, view, request_maximize);
 
     wm_callback_view_event(&view->super, "request_maximize");
+
+    /* Always needs an answer */
+    schedule_configure(view);
 }
 
 static void handle_show_window_menu(struct wl_listener* listener, void* data){
@@ -334,10 +402,10 @@ void wm_xdg_subsurface_init(struct wm_xdg_subsurface* subsurface, struct wm_view
     wl_list_init(&subsurface->subsurfaces);
 
     subsurface->map.notify = &subsurface_handle_map;
-    wl_signal_add(&wlr_subsurface->events.map, &subsurface->map);
+    wl_signal_add(&wlr_subsurface->surface->events.map, &subsurface->map);
 
     subsurface->unmap.notify = &subsurface_handle_unmap;
-    wl_signal_add(&wlr_subsurface->events.unmap, &subsurface->unmap);
+    wl_signal_add(&wlr_subsurface->surface->events.unmap, &subsurface->unmap);
 
     subsurface->destroy.notify = &subsurface_handle_destroy;
     wl_signal_add(&wlr_subsurface->events.destroy, &subsurface->destroy);
@@ -360,14 +428,23 @@ void wm_xdg_subsurface_init(struct wm_xdg_subsurface* subsurface, struct wm_view
 
 }
 
+static void destroy_subsurfaces(struct wl_list* subsurfaces){
+    struct wm_xdg_subsurface* subsurface, *tmp;
+    wl_list_for_each_safe(subsurface, tmp, subsurfaces, link){
+        wm_xdg_subsurface_destroy(subsurface);
+    }
+}
+
 void wm_xdg_subsurface_destroy(struct wm_xdg_subsurface* subsurface){
+    destroy_subsurfaces(&subsurface->subsurfaces);
+
     wl_list_remove(&subsurface->link);
-    wl_list_remove(&subsurface->subsurfaces);
     wl_list_remove(&subsurface->map.link);
     wl_list_remove(&subsurface->unmap.link);
     wl_list_remove(&subsurface->destroy.link);
     wl_list_remove(&subsurface->new_subsurface.link);
     wl_list_remove(&subsurface->surface_commit.link);
+    free(subsurface);
 }
 
 
@@ -383,13 +460,13 @@ void wm_popup_xdg_init(struct wm_popup_xdg* popup, struct wm_view_xdg* toplevel,
     wl_list_init(&popup->popups);
 
     popup->map.notify = &popup_handle_map;
-    wl_signal_add(&wlr_xdg_popup->base->events.map, &popup->map);
+    wl_signal_add(&wlr_xdg_popup->base->surface->events.map, &popup->map);
 
     popup->unmap.notify = &popup_handle_unmap;
-    wl_signal_add(&wlr_xdg_popup->base->events.unmap, &popup->unmap);
+    wl_signal_add(&wlr_xdg_popup->base->surface->events.unmap, &popup->unmap);
 
     popup->destroy.notify = &popup_handle_destroy;
-    wl_signal_add(&wlr_xdg_popup->base->events.destroy, &popup->destroy);
+    wl_signal_add(&wlr_xdg_popup->events.destroy, &popup->destroy);
 
     popup->new_popup.notify = &popup_handle_new_popup;
     wl_signal_add(&wlr_xdg_popup->base->events.new_popup, &popup->new_popup);
@@ -399,34 +476,6 @@ void wm_popup_xdg_init(struct wm_popup_xdg* popup, struct wm_view_xdg* toplevel,
 
     popup->surface_commit.notify = &popup_handle_surface_commit;
     wl_signal_add(&wlr_xdg_popup->base->surface->events.commit, &popup->surface_commit);
-
-    /* Unconstrain popup */
-    int width, height;
-    wm_view_get_size(&popup->toplevel->super, &width, &height);
-
-    if(popup->toplevel->constrain_popups_to_toplevel){
-        struct wlr_box box = {
-            .x = 0,
-            .y = 0,
-            .width = width,
-            .height = height
-        };
-        wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
-    }else{
-        struct wlr_box output_box;
-        wlr_output_layout_get_box(
-                popup->toplevel->super.super.wm_server->wm_layout->wlr_output_layout, NULL, &output_box);
-
-        double x_scale = width / popup->toplevel->super.super.display_width;
-        double y_scale = height / popup->toplevel->super.super.display_height;
-        struct wlr_box box = {
-            .x = output_box.x -popup->toplevel->super.super.display_x * x_scale,
-            .y = output_box.y -popup->toplevel->super.super.display_y * y_scale,
-            .width = output_box.width * x_scale,
-            .height = output_box.height * y_scale
-        };
-        wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
-    }
 
     struct wlr_subsurface* ss;
     wl_list_for_each(ss, &wlr_xdg_popup->base->surface->current.subsurfaces_below, current.link){
@@ -442,7 +491,7 @@ void wm_popup_xdg_init(struct wm_popup_xdg* popup, struct wm_view_xdg* toplevel,
 void wm_popup_xdg_destroy(struct wm_popup_xdg* popup){
     wl_list_remove(&popup->link);
     wl_list_remove(&popup->popups);
-    wl_list_remove(&popup->subsurfaces);
+    destroy_subsurfaces(&popup->subsurfaces);
 
     wl_list_remove(&popup->map.link);
     wl_list_remove(&popup->unmap.link);
@@ -470,13 +519,13 @@ void wm_view_xdg_init(struct wm_view_xdg* view, struct wm_server* server, struct
     wl_list_init(&view->subsurfaces);
 
     view->map.notify = &handle_map;
-    wl_signal_add(&surface->events.map, &view->map);
+    wl_signal_add(&surface->surface->events.map, &view->map);
 
     view->unmap.notify = &handle_unmap;
-    wl_signal_add(&surface->events.unmap, &view->unmap);
+    wl_signal_add(&surface->surface->events.unmap, &view->unmap);
 
     view->destroy.notify = &handle_destroy;
-    wl_signal_add(&surface->events.destroy, &view->destroy);
+    wl_signal_add(&surface->toplevel->events.destroy, &view->destroy);
 
     view->new_popup.notify = &handle_new_popup;
     wl_signal_add(&surface->events.new_popup, &view->new_popup);
@@ -530,23 +579,28 @@ void wm_view_xdg_init(struct wm_view_xdg* view, struct wm_server* server, struct
         wlr_log(WLR_DEBUG, "View: Adding \"old\" subsurface (above)");
         handle_new_subsurface(&view->new_subsurface, ss);
     }
+
+    /* Clients usually create the decoration before the initial commit */
+    struct wlr_xdg_toplevel_decoration_v1* deco;
+    wl_list_for_each(deco, &server->wlr_xdg_decoration_manager->decorations, link){
+        if(deco->toplevel == surface->toplevel){
+            wm_view_xdg_register_decoration(view, deco);
+            break;
+        }
+    }
+
+    /* Views are created during the initial commit */
+    handle_surface_commit(&view->surface_commit, surface->surface);
 }
 
 static void wm_view_xdg_destroy(struct wm_view* super){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
 
-    struct wm_xdg_subsurface* subsurface;
-    wl_list_for_each(subsurface, &view->subsurfaces, link){
-        subsurface->toplevel = NULL;
-    }
-
-    struct wm_popup_xdg* popup;
-    wl_list_for_each(popup, &view->popups, link){
-        popup->toplevel = NULL;
-    }
-
-    wl_list_remove(&view->subsurfaces);
+    destroy_subsurfaces(&view->subsurfaces);
     wl_list_remove(&view->popups);
+
+    if(view->wlr_deco) deco_handle_destroy(&view->deco_destroy, NULL);
+    if(view->wlr_server_deco) server_deco_handle_destroy(&view->server_deco_destroy, NULL);
 
     wl_list_remove(&view->map.link);
     wl_list_remove(&view->unmap.link);
@@ -594,7 +648,9 @@ static void wm_view_xdg_request_size(struct wm_view* super, int width, int heigh
             wlr_log(WLR_DEBUG, "DEBUG_SIZE: Request %dx%d", width, height);
         }
 #endif
-        wlr_xdg_toplevel_set_size(view->wlr_xdg_surface->toplevel, width, height);
+        view->wlr_xdg_surface->toplevel->scheduled.width = width;
+        view->wlr_xdg_surface->toplevel->scheduled.height = height;
+        schedule_configure(view);
     }else{
         wlr_log(WLR_DEBUG, "Warning: Not toplevel");
     }
@@ -657,23 +713,27 @@ static void wm_view_xdg_set_floating(struct wm_view* super, bool floating){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
     if(floating == view->floating_set) return;
 
-    wlr_xdg_toplevel_set_tiled(view->wlr_xdg_surface->toplevel, floating ? 0 : 15);
+    view->wlr_xdg_surface->toplevel->scheduled.tiled = floating ? 0 : 15;
+    schedule_configure(view);
     view->floating_set = floating;
 }
 
 static void wm_view_xdg_set_resizing(struct wm_view* super, bool resizing){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
-    wlr_xdg_toplevel_set_resizing(view->wlr_xdg_surface->toplevel, resizing);
+    view->wlr_xdg_surface->toplevel->scheduled.resizing = resizing;
+    schedule_configure(view);
 }
 
 static void wm_view_xdg_set_fullscreen(struct wm_view* super, bool fullscreen){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
-    wlr_xdg_toplevel_set_fullscreen(view->wlr_xdg_surface->toplevel, fullscreen);
+    view->wlr_xdg_surface->toplevel->scheduled.fullscreen = fullscreen;
+    schedule_configure(view);
 }
 
 static void wm_view_xdg_set_maximized(struct wm_view* super, bool maximized){
     struct wm_view_xdg* view = wm_cast(wm_view_xdg, super);
-    wlr_xdg_toplevel_set_maximized(view->wlr_xdg_surface->toplevel, maximized);
+    view->wlr_xdg_surface->toplevel->scheduled.maximized = maximized;
+    schedule_configure(view);
 }
 
 static void wm_view_xdg_set_activated(struct wm_view* super, bool activated){
@@ -681,13 +741,11 @@ static void wm_view_xdg_set_activated(struct wm_view* super, bool activated){
 
     /* Close popups on deactivate */
     if(!activated){
-        struct wlr_xdg_popup* popup, *tmp;
-        wl_list_for_each_safe(popup, tmp, &view->wlr_xdg_surface->popups, link){
-            wlr_xdg_popup_destroy(popup);
-        }
+        destroy_popups(view);
     }
 
-    wlr_xdg_toplevel_set_activated(view->wlr_xdg_surface->toplevel, activated);
+    view->wlr_xdg_surface->toplevel->scheduled.activated = activated;
+    schedule_configure(view);
 }
 
 static void wm_view_xdg_request_close(struct wm_view* super){
@@ -714,8 +772,9 @@ struct for_each_surface_data {
 static void call_surface_iterator(struct wlr_surface* surface, int sx, int sy, void* data){
     struct for_each_surface_data* fedata = data;
     struct wlr_surface* root = surface;
-    while(root && wlr_surface_is_subsurface(root)){
-        root = wlr_subsurface_from_wlr_surface(root)->parent;
+    struct wlr_subsurface* subsurface;
+    while(root && (subsurface = wlr_subsurface_try_from_wlr_surface(root))){
+        root = subsurface->parent;
     }
     fedata->iterator(surface, sx, sy, root == fedata->constrained_root, fedata->user_data);
 }
@@ -832,15 +891,20 @@ void wm_view_xdg_register_server_decoration(struct wm_view_xdg* view, struct wlr
     view->super.shows_csd = wlr_deco->mode == WLR_SERVER_DECORATION_MANAGER_MODE_CLIENT;
 }
 
+static void deco_set_mode(struct wm_view_xdg* view){
+    view->wlr_deco->scheduled_mode = wm_view_xdg_encourage_csd(view) ?
+            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE :
+            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    schedule_configure(view);
+}
+
 static void deco_handle_request_mode(struct wl_listener* listener, void* data){
     struct wm_view_xdg* view = wl_container_of(listener, view, deco_request_mode);
 
     wlr_log(WLR_DEBUG, "xdg decoration request: %s (setting default)", view->wlr_deco->requested_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE ? "SSD" :
             (view->wlr_deco->requested_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE ? "CSD" : ""));
 
-    wlr_xdg_toplevel_decoration_v1_set_mode(view->wlr_deco, wm_view_xdg_encourage_csd(view) ?
-            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE :
-            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    deco_set_mode(view);
 
     view->super.shows_csd = wm_view_xdg_encourage_csd(view);
 }
@@ -858,9 +922,7 @@ void wm_view_xdg_register_decoration(struct wm_view_xdg* view, struct wlr_xdg_to
     wlr_log(WLR_DEBUG, "new xdg decoration: %s (setting default)", wlr_deco->current.mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE ? "SSD" :
             (wlr_deco->current.mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE ? "CSD" : ""));
 
-    wlr_xdg_toplevel_decoration_v1_set_mode(view->wlr_deco, wm_view_xdg_encourage_csd(view) ?
-            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE :
-            WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    deco_set_mode(view);
 
 
     view->deco_request_mode.notify = &deco_handle_request_mode;

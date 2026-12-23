@@ -104,7 +104,9 @@ struct wm_renderer {
     struct wm_server* wm_server;
     struct wlr_renderer* wlr_renderer;
 
+    /* Set in between begin and end */
     struct wm_output* current;
+    struct wlr_render_pass* pass;
 
     enum wm_renderer_mode mode;
 
@@ -152,6 +154,11 @@ struct wm_renderer {
     struct wm_renderer_primitive_shader* primitive_shader_selected;
 
     unsigned int selected_buffer;
+
+    /* For current output - set by begin */
+    GLuint output_frame_buffer;
+    float projection[9]; // buffer -> GL
+    float output_matrix[9]; // output -> buffer
 #endif
 };
 
@@ -180,8 +187,9 @@ bool wm_renderer_check_primitive_params(struct wm_renderer* renderer, int n_int,
 
 void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer);
 
-void wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output);
-void wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
+/* Start rendering to buffer - end needs to be called iff this returns true */
+bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer);
+bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
                      struct wm_output *output);
 void wm_renderer_render_texture_at(struct wm_renderer *renderer,
                                    pixman_region32_t *damage,

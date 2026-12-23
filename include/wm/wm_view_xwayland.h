@@ -15,9 +15,12 @@ struct wm_view_xwayland_child {
 
     struct wlr_xwayland_surface* wlr_xwayland_surface;
 
+    bool associated;
     bool mapped;
 
     struct wl_listener request_configure;
+    struct wl_listener associate;
+    struct wl_listener dissociate;
     struct wl_listener map;
     struct wl_listener unmap;
     struct wl_listener destroy;
@@ -39,9 +42,13 @@ struct wm_view_xwayland {
 
     int size_constraints[4];
 
+    bool associated;
+    bool initialized;
+
     struct wl_listener request_configure;
     struct wl_listener set_parent;
-    struct wl_listener set_pid;
+    struct wl_listener associate;
+    struct wl_listener dissociate;
     struct wl_listener map;
     struct wl_listener unmap;
     struct wl_listener destroy;

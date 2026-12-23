@@ -25,22 +25,23 @@ you should have no reason to install this, it is installed as a dependency of ne
 
 ### Build Dependenices
 
-Prerequisites for PyWM, apart from Python, are given by [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/):
+Prerequisites for PyWM, apart from Python, are given by [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots/) (currently 0.20.3, included as a submodule):
 
 * python and pip
-* gcc, meson and ninja
+* gcc, meson (>= 1.3) and ninja
 * pkg-config
-* wayland
-* wayland-protocols
+* wayland (>= 1.24)
+* wayland-protocols (>= 1.47)
 * xorg-xwayland
 * EGL
 * GLESv2
-* libdrm
+* libdrm (>= 2.4.129)
+* hwdata and libdisplay-info (without these wlroots is built without the DRM backend, i.e. does not run from a TTY)
 * GBM
 * libinput
-* xkbcommon
+* xkbcommon (>= 1.8)
 * udev
-* pixman
+* pixman (>= 0.43)
 * libseat
 
 
@@ -48,7 +49,9 @@ Prerequisites for PyWM, apart from Python, are given by [wlroots](https://gitlab
 pip3 install git+https://github.com/newm-next/pywm-next
 ```
 
-In case of issues, clone the repo and execute `git submodule update --init --recursive && meson build && ninja -C build` in order to debug.
+If meson fails with `No module named 'mesonbuild'` (meson installed by the distribution, e.g. on Arch), add `--no-build-isolation`; `setuptools` then has to be installed as well.
+
+In case of issues, clone the repo and execute `git submodule update --init --recursive && meson setup build && ninja -C build` in order to debug.
 
 ## Configuration
 

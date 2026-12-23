@@ -33,6 +33,7 @@ void wm_pointer_init(struct wm_pointer* pointer, struct wm_seat* seat, struct wl
 }
 
 void wm_pointer_destroy(struct wm_pointer* pointer){
+    wl_list_remove(&pointer->destroy.link);
     wl_list_remove(&pointer->link);
 }
 

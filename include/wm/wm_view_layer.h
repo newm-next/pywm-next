@@ -57,6 +57,11 @@ struct wm_view_layer {
     int width;
     int height;
 
+    /* Last requested size, and whether it has been sent since the surface was unmapped */
+    int configure_width;
+    int configure_height;
+    bool configured;
+
     struct wl_list popups;
     struct wl_list subsurfaces;
 

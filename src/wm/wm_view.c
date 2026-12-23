@@ -33,12 +33,17 @@ void wm_view_base_init(struct wm_view* view, struct wm_server* server){
     view->accepts_input = true;
 
     view->shows_csd = false;
+
+    wl_array_init(&view->surfaces);
+    wl_array_init(&view->surfaces_changed);
 }
 
 static void wm_view_base_destroy(struct wm_content* super){
     struct wm_view* view = wm_cast(wm_view, super);
 
     (view->vtable->destroy)(view);
+    wl_array_release(&view->surfaces);
+    wl_array_release(&view->surfaces_changed);
     wm_content_base_destroy(super);
 }
 
@@ -190,6 +195,81 @@ struct damage_data {
     struct wlr_surface* origin;
 };
 
+struct wm_view_surface {
+    struct wlr_surface* surface; // Only for comparison, might not exist anymore
+    int sx, sy;
+    int width, height;
+};
+
+static void track_surface(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    struct wl_array* surfaces = data;
+    struct wm_view_surface* s = wl_array_add(surfaces, sizeof(struct wm_view_surface));
+    if(!s) return;
+
+    *s = (struct wm_view_surface){
+        .surface = surface, .sx = sx, .sy = sy,
+        .width = surface->current.width, .height = surface->current.height
+    };
+}
+
+static bool same_surface(struct wm_view_surface* a, struct wm_view_surface* b){
+    return a->surface == b->surface && a->sx == b->sx && a->sy == b->sy && a->width == b->width && a->height == b->height;
+}
+
+static void add_surfaces(struct wl_array* dest, struct wm_view_surface* surfaces, size_t n){
+    if(n == 0) return;
+    void* p = wl_array_add(dest, n * sizeof(struct wm_view_surface));
+    if(p) memcpy(p, surfaces, n * sizeof(struct wm_view_surface));
+}
+
+void wm_view_track_surfaces(struct wm_view* view){
+    struct wl_array current;
+    wl_array_init(&current);
+    wm_view_for_each_surface(view, track_surface, &current);
+
+    struct wm_view_surface* a = view->surfaces.data;
+    struct wm_view_surface* b = current.data;
+    size_t n_a = view->surfaces.size / sizeof(struct wm_view_surface);
+    size_t n_b = current.size / sizeof(struct wm_view_surface);
+
+    /* Skip what is the same at the beginning and at the end */
+    while(n_a > 0 && n_b > 0 && same_surface(a, b)){
+        a++; n_a--;
+        b++; n_b--;
+    }
+    while(n_a > 0 && n_b > 0 && same_surface(a + n_a - 1, b + n_b - 1)){
+        n_a--;
+        n_b--;
+    }
+
+    view->surfaces_changed.size = 0;
+    add_surfaces(&view->surfaces_changed, a, n_a);
+    add_surfaces(&view->surfaces_changed, b, n_b);
+
+    wl_array_release(&view->surfaces);
+    view->surfaces = current;
+}
+
+static void damage_box(struct damage_data* ddata, struct wm_view_surface* surface){
+    double scale = ddata->output->wlr_output->scale;
+    double x = (ddata->x + surface->sx * ddata->x_scale) * scale;
+    double y = (ddata->y + surface->sy * ddata->y_scale) * scale;
+    double width = surface->width * ddata->x_scale * scale;
+    double height = surface->height * ddata->y_scale * scale;
+
+    pixman_region32_t region;
+    pixman_region32_init_rect(&region, floor(x), floor(y), ceil(x + width) - floor(x), ceil(y + height) - floor(y));
+    if(ddata->ws_w > 0.){
+        double ws_x = ddata->ws_x * scale, ws_y = ddata->ws_y * scale;
+        pixman_region32_intersect_rect(&region, &region, floor(ws_x), floor(ws_y),
+                                       ceil(ws_x + ddata->ws_w * scale) - floor(ws_x),
+                                       ceil(ws_y + ddata->ws_h * scale) - floor(ws_y));
+    }
+
+    wm_layout_damage_output(ddata->output->wm_layout, ddata->output, &region, ddata->owner);
+    pixman_region32_fini(&region);
+}
+
 static void damage_surface(struct wlr_surface *surface, int sx, int sy,
         bool constrained, void *data) {
     struct damage_data *ddata = data;
@@ -294,6 +374,11 @@ static void wm_view_damage_output(struct wm_content* super, struct wm_output* ou
     };
 
     wm_view_for_each_surface(view, damage_surface, &ddata);
+
+    struct wm_view_surface* changed;
+    wl_array_for_each(changed, &view->surfaces_changed){
+        damage_box(&ddata, changed);
+    }
 }
 
 static void print_surface(struct wlr_surface *surface, int sx, int sy, bool constrained,

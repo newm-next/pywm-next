@@ -42,13 +42,7 @@ void wm_content_base_destroy(struct wm_content* content) {
 void wm_content_set_output(struct wm_content* content, int key, struct wlr_output* outp){
     struct wm_output* res = NULL;
     if(key>=0 || outp){
-        struct wm_output* output;
-        wl_list_for_each(output, &content->wm_server->wm_layout->wm_outputs, link){
-            if(key == output->key || (outp && outp == output->wlr_output)){
-                res = output;
-                break;
-            }
-        }
+        res = wm_layout_find_output(content->wm_server->wm_layout, key, outp);
     }
 
     if(!res && (outp || key>=0)){
@@ -71,6 +65,9 @@ struct wm_output* wm_content_get_output(struct wm_content* content){
 
     struct wm_output* output;
     wl_list_for_each(output, &content->wm_server->wm_layout->wm_outputs, link){
+        if(output == content->fixed_output) return output;
+    }
+    wl_list_for_each(output, &content->wm_server->wm_layout->wm_outputs_paused, link){
         if(output == content->fixed_output) return output;
     }
 

@@ -2,6 +2,8 @@
 
 #include <stdlib.h>
 #include <assert.h>
+#include <string.h>
+#include <wlr/backend/session.h>
 #include <wlr/util/log.h>
 #include "wm/wm_layout.h"
 #include "wm/wm_output.h"
@@ -11,25 +13,42 @@
 #include "wm/wm_config.h"
 #include "wm/wm_util.h"
 #include "wm/wm_composite.h"
+#include "wm/wm_seat.h"
+#include "wm/wm_cursor.h"
 
 /*
  * Callbacks
  */
 
 static int _wm_output_key = 0;
+
+static void update_paused(struct wm_layout* layout){
+    struct wlr_session* session = layout->wm_server->wlr_session;
+    if(layout->paused || !session || session->active) return;
+
+    layout->paused = true;
+    if(layout->wm_server->wm_seat){
+        layout->paused_cursor_x = layout->wm_server->wm_seat->wm_cursor->wlr_cursor->x;
+        layout->paused_cursor_y = layout->wm_server->wm_seat->wm_cursor->wlr_cursor->y;
+    }
+}
+
 static void handle_change(struct wl_listener* listener, void* data){
     struct wm_layout* layout = wl_container_of(listener, layout, change);
+    update_paused(layout);
 
     struct wm_output* output;
     int fastest_mHz = -1;
     wl_list_for_each(output, &layout->wm_outputs, link){
-        output->key = _wm_output_key++;
+        if(!layout->paused) output->key = _wm_output_key++;
 
         if(output->wlr_output->refresh > fastest_mHz){
             layout->refresh_master_output = output->key;
             fastest_mHz = output->wlr_output->refresh;
             wlr_log(WLR_DEBUG, "Following master output: %d", layout->refresh_master_output);
         }
+
+        if(layout->paused) continue;
 
         struct wlr_output_layout_output* o = wlr_output_layout_get(layout->wlr_output_layout, output->wlr_output);
         if(!o){
@@ -38,7 +57,11 @@ static void handle_change(struct wl_listener* listener, void* data){
             output->layout_x = o->x;
             output->layout_y = o->y;
         }
+        wlr_output_transformed_resolution(output->wlr_output, &output->layout_width, &output->layout_height);
+        output->layout_scale = output->wlr_output->scale;
     }
+
+    if(layout->paused) return;
 
     wm_callback_layout_change(layout);
     wm_layout_damage_whole(layout);
@@ -50,8 +73,10 @@ static void handle_change(struct wl_listener* listener, void* data){
 void wm_layout_init(struct wm_layout* layout, struct wm_server* server){
     layout->wm_server = server;
     wl_list_init(&layout->wm_outputs);
+    layout->paused = false;
+    wl_list_init(&layout->wm_outputs_paused);
 
-    layout->wlr_output_layout = wlr_output_layout_create();
+    layout->wlr_output_layout = wlr_output_layout_create(server->wl_display);
     assert(layout->wlr_output_layout);
 
     layout->change.notify = &handle_change;
@@ -74,15 +99,39 @@ static void place(struct wm_layout* layout, struct wm_output* output){
 }
 
 void wm_layout_add_output(struct wm_layout* layout, struct wlr_output* out){
-    struct wm_output* output = calloc(1, sizeof(struct wm_output));
-    wm_output_init(output, layout->wm_server, layout, out);
+    /* Possibly references to a paused output exist, i.e. reuse the instance */
+    struct wm_output* output = NULL;
+    struct wm_output* it;
+    wl_list_for_each(it, &layout->wm_outputs_paused, link){
+        if(it->paused_name && !strcmp(it->paused_name, out->name)){
+            output = it;
+            wl_list_remove(&output->link);
+            free(output->paused_name);
+            output->paused_name = NULL;
+            break;
+        }
+    }
+
+    if(!output){
+        output = calloc(1, sizeof(struct wm_output));
+        output->key = -1;
+    }
+
+    if(!wm_output_init(output, layout->wm_server, layout, out)) return;
     wl_list_insert(&layout->wm_outputs, &output->link);
 
     place(layout, output);
 }
 
 void wm_layout_remove_output(struct wm_layout* layout, struct wm_output* output){
+    update_paused(layout);
+    if(layout->paused){
+        output->paused_name = strdup(output->wlr_output->name);
+        wl_list_insert(&layout->wm_outputs_paused, &output->link);
+    }
+
     wlr_output_layout_remove(layout->wlr_output_layout, output->wlr_output);
+    output->wlr_output = NULL;
 }
 
 void wm_layout_reconfigure(struct wm_layout* layout){
@@ -93,12 +142,64 @@ void wm_layout_reconfigure(struct wm_layout* layout){
     }
 }
 
+static bool has_changed(struct wm_layout* layout){
+    if(!wl_list_empty(&layout->wm_outputs_paused)) return true;
+
+    struct wm_output* output;
+    wl_list_for_each(output, &layout->wm_outputs, link){
+        struct wlr_output_layout_output* o = wlr_output_layout_get(layout->wlr_output_layout, output->wlr_output);
+        int width, height;
+        wlr_output_transformed_resolution(output->wlr_output, &width, &height);
+
+        if(output->key < 0 || !o || o->x != output->layout_x || o->y != output->layout_y ||
+                width != output->layout_width || height != output->layout_height ||
+                output->wlr_output->scale != output->layout_scale) return true;
+    }
+    return false;
+}
+
+void wm_layout_resume(struct wm_layout* layout){
+    if(!layout->paused) return;
+    layout->paused = false;
+
+    if(has_changed(layout)){
+        wlr_log(WLR_DEBUG, "Layout: Outputs have changed while session was inactive");
+
+        /* These are actually gone */
+        wl_list_remove(&layout->wm_outputs_paused);
+        wl_list_init(&layout->wm_outputs_paused);
+        handle_change(&layout->change, NULL);
+    }
+
+    /* wlroots moves the cursor to whichever output is there first */
+    wlr_cursor_warp_closest(layout->wm_server->wm_seat->wm_cursor->wlr_cursor, NULL,
+            layout->paused_cursor_x, layout->paused_cursor_y);
+
+    /* Clients only know about the previous outputs */
+    struct wm_content* content;
+    wl_list_for_each(content, &layout->wm_server->wm_contents, link){
+        wm_layout_update_content_outputs(layout, content);
+    }
+    wm_layout_damage_whole(layout);
+}
+
+struct wm_output* wm_layout_find_output(struct wm_layout* layout, int key, struct wlr_output* wlr_output){
+    struct wm_output* output;
+    wl_list_for_each(output, &layout->wm_outputs, link){
+        if((key >= 0 && key == output->key) || (wlr_output && wlr_output == output->wlr_output)) return output;
+    }
+    wl_list_for_each(output, &layout->wm_outputs_paused, link){
+        if(key >= 0 && key == output->key) return output;
+    }
+    return NULL;
+}
+
 
 void wm_layout_damage_whole(struct wm_layout* layout){
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
         DEBUG_PERFORMANCE(damage, output->key);
-        wlr_output_damage_add_whole(output->wlr_output_damage);
+        wm_output_damage_whole(output);
 
         if(layout->refresh_master_output != layout->refresh_scheduled){
             layout->refresh_scheduled = output->key;
@@ -110,6 +211,10 @@ void wm_layout_damage_whole(struct wm_layout* layout){
 
 
 void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content, struct wlr_surface* origin){
+    if(wm_content_is_view(content)){
+        wm_view_track_surfaces(wm_cast(wm_view, content));
+    }
+
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
         if(!wm_content_is_on_output(content, output)) continue;
@@ -125,7 +230,7 @@ void wm_layout_damage_from(struct wm_layout* layout, struct wm_content* content,
 }
 
 void wm_layout_damage_output(struct wm_layout* layout, struct wm_output* output, pixman_region32_t* damage, struct wm_content* from){
-    wlr_output_damage_add(output->wlr_output_damage, damage);
+    wm_output_damage(output, damage);
 
     struct wm_content* content;
     wl_list_for_each(content, &layout->wm_server->wm_contents, link){

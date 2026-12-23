@@ -6,8 +6,9 @@
 #include <string.h>
 #include <wayland-server.h>
 #include <wlr/render/wlr_renderer.h>
-#include <wlr/types/wlr_matrix.h>
 #include <wlr/util/log.h>
+#include <wlr/util/region.h>
+#include <wlr/util/transform.h>
 
 #include "wm/wm_output.h"
 #include "wm/wm_renderer.h"
@@ -16,7 +17,10 @@
 
 #ifdef WM_CUSTOM_RENDERER
 
+/* Private to wlroots - the reason for linking it statically */
 #include <render/gles2.h>
+#include <util/matrix.h>
+
 #include "wm/shaders/wm_shaders.h"
 
 #include "quad_shaders.c"
@@ -43,9 +47,14 @@ static const GLfloat quad_texcoord[] = {
     0, 1, // bottom left
 };
 
-static const float flip_180[9] = {
-    1.0f, 0.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
-};
+static void matrix_transpose(float mat[static 9], const float a[static 9]) {
+    float transposed[9] = {
+        a[0], a[3], a[6],
+        a[1], a[4], a[7],
+        a[2], a[5], a[8],
+    };
+    memcpy(mat, transposed, sizeof(transposed));
+}
 
 static GLuint compile_shader(struct wlr_gles2_renderer *renderer, GLuint type,
                              const GLchar *src) {
@@ -344,12 +353,11 @@ static bool render_subtexture_with_matrix(
     }
 
     float gl_matrix[9];
-    wlr_matrix_multiply(gl_matrix, gles2_renderer->projection, matrix);
-    wlr_matrix_multiply(gl_matrix, flip_180, gl_matrix);
+    wlr_matrix_multiply(gl_matrix, renderer->projection, matrix);
 
     // OpenGL ES 2 requires the glUniformMatrix3fv transpose parameter to be set
     // to GL_FALSE
-    wlr_matrix_transpose(gl_matrix, gl_matrix);
+    matrix_transpose(gl_matrix, gl_matrix);
 
     push_gles2_debug(gles2_renderer);
 
@@ -420,12 +428,11 @@ static void render_primitive_with_matrix(
         gles2_get_renderer(renderer->wlr_renderer);
 
     float gl_matrix[9];
-    wlr_matrix_multiply(gl_matrix, gles2_renderer->projection, matrix);
-    wlr_matrix_multiply(gl_matrix, flip_180, gl_matrix);
+    wlr_matrix_multiply(gl_matrix, renderer->projection, matrix);
 
     // OpenGL ES 2 requires the glUniformMatrix3fv transpose parameter to be set
     // to GL_FALSE
-    wlr_matrix_transpose(gl_matrix, gl_matrix);
+    matrix_transpose(gl_matrix, gl_matrix);
 
     push_gles2_debug(gles2_renderer);
 
@@ -470,6 +477,7 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     wlr_renderer_init_wl_display(renderer->wlr_renderer, server->wl_display);
 
     renderer->current = NULL;
+    renderer->pass = NULL;
     renderer->mode = wm_config_get_renderer_mode(server->wm_config);
 
 #ifdef WM_CUSTOM_RENDERER
@@ -482,7 +490,9 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
     if(wlr_renderer_is_gles2(renderer->wlr_renderer)){
 
         struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
-        assert(wlr_egl_make_current(gles2_renderer->egl));
+        struct wlr_egl_context prev_ctx;
+        bool current = wlr_egl_make_current(gles2_renderer->egl, &prev_ctx);
+        assert(current);
         wm_texture_shaders_init(renderer);
         wm_primitive_shaders_init(renderer);
         wm_renderer_init_quad_shaders(renderer);
@@ -491,13 +501,13 @@ void wm_renderer_init(struct wm_renderer *renderer, struct wm_server *server) {
         wm_renderer_select_texture_shaders(renderer, server->wm_config->texture_shaders);
         renderer->primitive_shader_selected = renderer->primitive_shaders;
 
-        wlr_egl_unset_current(gles2_renderer->egl);
+        wlr_egl_restore_context(&prev_ctx);
     }else{
         renderer->mode = WM_RENDERER_WLR;
         wlr_log(WLR_INFO, "Not using GLES2 - PyWM custom renderer disabled");
     }
 #else
-    renderer->mode = WM_RENDERER_PASSTHROUGH;
+    renderer->mode = WM_RENDERER_WLR;
 #endif
 
 }
@@ -510,7 +520,9 @@ void wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_ren
     wlr_log(WLR_DEBUG, "Initialising renderer buffers for output: %dx%d", width, height);
 
     struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
-    assert(wlr_egl_make_current(gles2_renderer->egl));
+    struct wlr_egl_context prev_ctx;
+    bool current = wlr_egl_make_current(gles2_renderer->egl, &prev_ctx);
+    assert(current);
 
     glGenFramebuffers(1, &buffers->frame_buffer);
     glGenTextures(1, &buffers->frame_buffer_tex);
@@ -558,7 +570,7 @@ void wm_renderer_buffers_init(struct wm_renderer_buffers* buffers, struct wm_ren
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
-    wlr_egl_unset_current(gles2_renderer->egl);
+    wlr_egl_restore_context(&prev_ctx);
 }
 
 void wm_renderer_buffers_destroy(struct wm_renderer_buffers* buffers){
@@ -567,7 +579,9 @@ void wm_renderer_buffers_destroy(struct wm_renderer_buffers* buffers){
     wlr_log(WLR_DEBUG, "Freeing renderer buffers for output: %dx%d", buffers->width, buffers->height);
 
     struct wlr_gles2_renderer *r = gles2_get_renderer(buffers->parent->wlr_renderer);
-    assert(wlr_egl_make_current(r->egl));
+    struct wlr_egl_context prev_ctx;
+    bool current = wlr_egl_make_current(r->egl, &prev_ctx);
+    assert(current);
 
     glDeleteFramebuffers(1, &buffers->frame_buffer);
     glDeleteRenderbuffers(1, &buffers->frame_buffer_rbo);
@@ -575,11 +589,11 @@ void wm_renderer_buffers_destroy(struct wm_renderer_buffers* buffers){
 
     for(int i=0; i<WM_RENDERER_DOWNSAMPLE_BUFFERS; i++){
         glDeleteFramebuffers(1, &buffers->downsample_buffers[i]);
-        glDeleteRenderbuffers(1, &buffers->downsample_buffers[i]);
+        glDeleteRenderbuffers(1, &buffers->downsample_buffers_rbo[i]);
         glDeleteTextures(1, &buffers->downsample_buffers_tex[i]);
     }
 
-    wlr_egl_unset_current(r->egl);
+    wlr_egl_restore_context(&prev_ctx);
 }
 
 void wm_renderer_buffers_ensure(struct wm_renderer* renderer, struct wm_output* output){
@@ -606,16 +620,22 @@ void wm_renderer_destroy(struct wm_renderer *renderer) {
     wlr_renderer_destroy(renderer->wlr_renderer);
 }
 
+#ifdef WM_CUSTOM_RENDERER
 static void wm_renderer_scissor(struct wm_renderer* renderer, struct wlr_box* box){
-    wlr_renderer_scissor(renderer->wlr_renderer, box);
+    if(box){
+        glScissor(box->x, box->y, box->width, box->height);
+        glEnable(GL_SCISSOR_TEST);
+    }else{
+        glDisable(GL_SCISSOR_TEST);
+    }
 }
+#endif
 
 void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer){
 #ifdef WM_CUSTOM_RENDERER
     if(renderer->mode == WM_RENDERER_PYWM){
         if(buffer == 0){
-            struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
-            glBindFramebuffer(GL_FRAMEBUFFER, gles2_renderer->current_buffer->fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, renderer->output_frame_buffer);
         }else{
             glBindFramebuffer(GL_FRAMEBUFFER, renderer->current->renderer_buffers->frame_buffer);
         }
@@ -624,22 +644,44 @@ void wm_renderer_to_buffer(struct wm_renderer* renderer, unsigned int buffer){
 #endif
 }
 
-void wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output) {
+#ifdef WM_CUSTOM_RENDERER
+/* Transformed output coordinates -> buffer coordinates */
+static void output_matrix(float mat[static 9], struct wlr_output* output){
+    int width, height;
+    wlr_output_transformed_resolution(output, &width, &height);
+
+    wlr_matrix_identity(mat);
+    if(output->transform != WL_OUTPUT_TRANSFORM_NORMAL){
+        wlr_matrix_translate(mat, output->width / 2.0, output->height / 2.0);
+        wlr_matrix_transform(mat, output->transform);
+        wlr_matrix_translate(mat, -width / 2.0, -height / 2.0);
+    }
+}
+#endif
+
+bool wm_renderer_begin(struct wm_renderer *renderer, struct wm_output *output, struct wlr_buffer *buffer) {
+#ifdef WM_CUSTOM_RENDERER
+    if(renderer->mode == WM_RENDERER_PYWM){
+        wm_renderer_buffers_ensure(renderer, output);
+    }
+#endif
+
+    /* If using GLES2, this makes the context current until submit */
+    renderer->pass = wlr_renderer_begin_buffer_pass(renderer->wlr_renderer, buffer, NULL);
+    if(!renderer->pass) return false;
+
     renderer->current = output;
 
 #ifdef WM_CUSTOM_RENDERER
     if(renderer->mode == WM_RENDERER_PYWM){
-        wm_renderer_buffers_ensure(renderer, output);
-        struct wlr_gles2_renderer *gles2_renderer = gles2_get_renderer(renderer->wlr_renderer);
-        assert(wlr_egl_make_current(gles2_renderer->egl));
+        renderer->output_frame_buffer = wlr_gles2_renderer_get_buffer_fbo(renderer->wlr_renderer, buffer);
+        matrix_projection(renderer->projection, buffer->width, buffer->height, WL_OUTPUT_TRANSFORM_FLIPPED_180);
+        output_matrix(renderer->output_matrix, output->wlr_output);
     }
-#endif
-
-    wlr_renderer_begin(renderer->wlr_renderer, output->wlr_output->width, output->wlr_output->height);
-
-#ifdef WM_CUSTOM_RENDERER
     wm_renderer_to_buffer(renderer, 0);
 #endif
+
+    return true;
 }
 
 #ifdef WM_CUSTOM_RENDERER
@@ -668,7 +710,7 @@ static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* da
         wlr_output_transform_invert(renderer->current->wlr_output->transform);
 
     if(!damage){
-        wlr_renderer_scissor(renderer->wlr_renderer, NULL);
+        wm_renderer_scissor(renderer, NULL);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }else{
         int nrects;
@@ -681,7 +723,7 @@ static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* da
 
 
             wlr_box_transform(&damage_box, &damage_box, transform, ow, oh);
-            wlr_renderer_scissor(renderer->wlr_renderer, &damage_box);
+            wm_renderer_scissor(renderer, &damage_box);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
     }
@@ -695,20 +737,89 @@ static void blit_framebuffer(struct wm_renderer* renderer, pixman_region32_t* da
 
 #endif
 
-void wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
+/* Transformed output coordinates -> buffer coordinates */
+static void region_to_buffer(struct wm_renderer* renderer, pixman_region32_t* dst, pixman_region32_t* src){
+    int width, height;
+    wlr_output_transformed_resolution(renderer->current->wlr_output, &width, &height);
+    wlr_region_transform(dst, src,
+            wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
+}
+
+bool wm_renderer_end(struct wm_renderer *renderer, pixman_region32_t *damage,
                      struct wm_output *output) {
 
 #ifdef WM_CUSTOM_RENDERER
-    if(renderer->mode == WM_RENDERER_PYWM && renderer->selected_buffer == 1){
-        blit_framebuffer(renderer, damage);
+    if(renderer->mode == WM_RENDERER_PYWM){
+        if(renderer->selected_buffer == 1){
+            blit_framebuffer(renderer, damage);
+        }
+
+        /* Hand back to wlroots in the state it set up */
+        wm_renderer_scissor(renderer, NULL);
     }
 #endif
 
-    wlr_renderer_scissor(renderer->wlr_renderer, NULL);
-    wlr_output_render_software_cursors(output->wlr_output, damage);
-    wlr_renderer_end(renderer->wlr_renderer);
+    pixman_region32_t buffer_damage;
+    pixman_region32_init(&buffer_damage);
+    region_to_buffer(renderer, &buffer_damage, damage);
+    wlr_output_add_software_cursors_to_render_pass(output->wlr_output, renderer->pass, &buffer_damage);
+    pixman_region32_fini(&buffer_damage);
 
+    bool success = wlr_render_pass_submit(renderer->pass);
+    renderer->pass = NULL;
     renderer->current = NULL;
+
+    return success;
+}
+
+/* Clip region in buffer coordinates */
+static void init_clip(struct wm_renderer* renderer, pixman_region32_t* clip, pixman_region32_t* damage, struct wlr_box* box){
+    pixman_region32_init(clip);
+    pixman_region32_intersect_rect(clip, damage, box->x, box->y, box->width, box->height);
+    region_to_buffer(renderer, clip, clip);
+}
+
+static void pass_add_texture(struct wm_renderer* renderer, pixman_region32_t* damage, struct wlr_texture* texture,
+        struct wlr_fbox* src, struct wlr_box* box, double opacity){
+    pixman_region32_t clip;
+    init_clip(renderer, &clip, damage, box);
+
+    int width, height;
+    wlr_output_transformed_resolution(renderer->current->wlr_output, &width, &height);
+
+    float alpha = opacity;
+    struct wlr_render_texture_options options = {
+        .texture = texture,
+        .src_box = *src,
+        .alpha = &alpha,
+        .clip = &clip,
+        .transform = renderer->current->wlr_output->transform,
+    };
+    wlr_box_transform(&options.dst_box, box,
+            wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
+
+    wlr_render_pass_add_texture(renderer->pass, &options);
+    pixman_region32_fini(&clip);
+}
+
+static void pass_add_rect(struct wm_renderer* renderer, pixman_region32_t* damage, struct wlr_box* box,
+        const float* color, enum wlr_render_blend_mode blend_mode){
+    pixman_region32_t clip;
+    init_clip(renderer, &clip, damage, box);
+
+    int width, height;
+    wlr_output_transformed_resolution(renderer->current->wlr_output, &width, &height);
+
+    struct wlr_render_rect_options options = {
+        .color = { .r = color[0], .g = color[1], .b = color[2], .a = color[3] },
+        .clip = &clip,
+        .blend_mode = blend_mode,
+    };
+    wlr_box_transform(&options.box, box,
+            wlr_output_transform_invert(renderer->current->wlr_output->transform), width, height);
+
+    wlr_render_pass_add_rect(renderer->pass, &options);
+    pixman_region32_fini(&clip);
 }
 
 void wm_renderer_render_texture_at(struct wm_renderer *renderer,
@@ -718,16 +829,6 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
                                    struct wlr_box *box, double opacity,
                                    struct wlr_box *mask, double corner_radius,
                                    double lock_perc) {
-
-    int ow, oh;
-    wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
-
-    enum wl_output_transform transform =
-        wlr_output_transform_invert(renderer->current->wlr_output->transform);
-
-    float matrix[9];
-    wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, 0,
-                           renderer->current->wlr_output->transform_matrix);
 
     struct wlr_fbox fbox;
     if(surface){
@@ -739,6 +840,21 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
         fbox.height = texture->height;
     }
 
+    if(renderer->mode == WM_RENDERER_WLR){
+        pass_add_texture(renderer, damage, texture, &fbox, box, opacity);
+        return;
+    }
+
+#ifdef WM_CUSTOM_RENDERER
+    int ow, oh;
+    wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
+
+    enum wl_output_transform transform =
+        wlr_output_transform_invert(renderer->current->wlr_output->transform);
+
+    float matrix[9];
+    wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, renderer->output_matrix);
+
     int nrects;
     pixman_box32_t *rects = pixman_region32_rectangles(damage, &nrects);
     for (int i = 0; i < nrects; i++) {
@@ -754,22 +870,13 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
         wlr_box_transform(&inters, &inters, transform, ow, oh);
         wm_renderer_scissor(renderer, &inters);
 
-#ifdef WM_CUSTOM_RENDERER
-        if(renderer->mode != WM_RENDERER_WLR){
-            render_subtexture_with_matrix(
-                renderer, texture, &fbox, matrix, opacity, box, mask->x - box->x,
-                mask->y - box->y, box->x + box->width - mask->x - mask->width,
-                box->y + box->height - mask->y - mask->height, corner_radius,
-                lock_perc);
-        }
-#endif
-
-        if(renderer->mode == WM_RENDERER_WLR){
-            wlr_render_subtexture_with_matrix(renderer->wlr_renderer, texture,
-                                              &fbox, matrix, opacity);
-        }
-
+        render_subtexture_with_matrix(
+            renderer, texture, &fbox, matrix, opacity, box, mask->x - box->x,
+            mask->y - box->y, box->x + box->width - mask->x - mask->width,
+            box->y + box->height - mask->y - mask->height, corner_radius,
+            lock_perc);
     }
+#endif
 }
 
 void wm_renderer_render_primitive(struct wm_renderer* renderer,
@@ -777,16 +884,20 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
                                   struct wlr_box* box,
                                   double opacity, int* params_int, float* params_float){
 
+    if(renderer->mode == WM_RENDERER_WLR){
+        pass_add_rect(renderer, damage, box, (float[]){0.0, 0.0, 0.0, 0.2}, WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
+        return;
+    }
+
+#ifdef WM_CUSTOM_RENDERER
     int ow, oh;
     wlr_output_transformed_resolution(renderer->current->wlr_output, &ow, &oh);
 
     enum wl_output_transform transform =
         wlr_output_transform_invert(renderer->current->wlr_output->transform);
 
-#ifdef WM_CUSTOM_RENDERER
     float matrix[9];
-    wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, 0,
-                           renderer->current->wlr_output->transform_matrix);
+    wlr_matrix_project_box(matrix, box, WL_OUTPUT_TRANSFORM_NORMAL, renderer->output_matrix);
 
     struct wlr_fbox fbox = {
         .x = 0,
@@ -794,7 +905,6 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
         .width = box->width,
         .height = box->height,
     };
-#endif
 
     int nrects;
     pixman_box32_t *rects = pixman_region32_rectangles(damage, &nrects);
@@ -811,16 +921,10 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
         wlr_box_transform(&inters, &inters, transform, ow, oh);
         wm_renderer_scissor(renderer, &inters);
 
-#ifdef WM_CUSTOM_RENDERER
-        if(renderer->mode != WM_RENDERER_WLR){
-            render_primitive_with_matrix(
-                renderer, &fbox, matrix, opacity, params_int, params_float);
-        }
-#endif
-        if(renderer->mode == WM_RENDERER_WLR){
-            wlr_render_rect(renderer->wlr_renderer, box, (float[]){0.0, 0.0, 0.0, 0.2}, renderer->current->wlr_output->transform_matrix);
-        }
+        render_primitive_with_matrix(
+            renderer, &fbox, matrix, opacity, params_int, params_float);
     }
+#endif
 }
 
 void wm_renderer_apply_blur(struct wm_renderer* renderer, pixman_region32_t* damage, int extend_damage, struct wlr_box* box, int radius, int passes, double cornerradius){
@@ -1061,23 +1165,9 @@ void wm_renderer_clear(struct wm_renderer* renderer, pixman_region32_t* damage, 
     }
 #endif
 
-    int nrects;
-    pixman_box32_t* rects = pixman_region32_rectangles(damage, &nrects);
-    for(int i=0; i<nrects; i++){
-        struct wlr_box damage_box = {
-            .x = rects[i].x1,
-            .y = rects[i].y1,
-            .width = rects[i].x2 - rects[i].x1,
-            .height = rects[i].y2 - rects[i].y1
-         };
-        float matrix[9];
-        wlr_matrix_project_box(matrix, &damage_box,
-                WL_OUTPUT_TRANSFORM_NORMAL, 0,
-                renderer->current->wlr_output->transform_matrix);
-        wlr_render_rect(
-                renderer->wlr_renderer,
-                &damage_box, color, renderer->current->wlr_output->transform_matrix);
-    }
+    struct wlr_box box = { .x = 0, .y = 0 };
+    wlr_output_transformed_resolution(renderer->current->wlr_output, &box.width, &box.height);
+    pass_add_rect(renderer, damage, &box, color, WLR_RENDER_BLEND_MODE_NONE);
 }
 
 void wm_renderer_ensure_mode(struct wm_renderer* renderer, enum wm_renderer_mode mode){
@@ -1094,7 +1184,7 @@ void wm_renderer_ensure_mode(struct wm_renderer* renderer, enum wm_renderer_mode
             renderer->mode = WM_RENDERER_WLR;
         }
 #else
-        renderer->mode = WM_RENDERER_PASSTHROUGH;
+        renderer->mode = WM_RENDERER_WLR;
 #endif
     }
 }

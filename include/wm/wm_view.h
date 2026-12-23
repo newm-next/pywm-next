@@ -33,9 +33,20 @@ struct wm_view {
     bool fullscreen;
     bool maximized;
     bool resizing;
+
+    /* See wm_view_track_surfaces */
+    struct wl_array surfaces; // struct wm_view_surface
+    struct wl_array surfaces_changed; // struct wm_view_surface
 };
 
 void wm_view_base_init(struct wm_view* view, struct wm_server* server);
+
+/*
+ * The damage of a wlr_surface only covers its new contents. In addition, we need to repaint
+ * wherever a surface has been moved, resized or restacked since the last call - to be called
+ * prior to damaging the view.
+ */
+void wm_view_track_surfaces(struct wm_view* view);
 
 void wm_view_set_inhibiting_idle(struct wm_view* view, bool inhibiting_idle);
 bool wm_view_is_inhibiting_idle(struct wm_view* view);

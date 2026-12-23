@@ -16,6 +16,8 @@
 
 struct wm_view_vtable wm_view_layer_vtable;
 
+static void wm_view_layer_request_size(struct wm_view* super, int width, int height);
+
 /*
  * Callbacks
  */
@@ -37,7 +39,6 @@ static void subsurface_handle_unmap(struct wl_listener* listener, void* data){
 static void subsurface_handle_destroy(struct wl_listener* listener, void* data){
     struct wm_layer_subsurface* subsurface = wl_container_of(listener, subsurface, destroy);
     wm_layer_subsurface_destroy(subsurface);
-    free(subsurface);
 }
 
 static void subsurface_handle_new_subsurface(struct wl_listener* listener, void* data){
@@ -97,8 +98,27 @@ static void popup_handle_new_subsurface(struct wl_listener* listener, void* data
     wl_list_insert(&popup->subsurfaces, &subsurface->link);
 }
 
+static void popup_unconstrain(struct wm_popup_layer* popup){
+    struct wm_output* output = wm_content_get_output(&popup->root->super.super);
+    struct wlr_box output_box;
+    wlr_output_layout_get_box(
+            popup->root->super.super.wm_server->wm_layout->wlr_output_layout, output ? output->wlr_output : NULL, &output_box);
+    struct wlr_box box = {
+        .x = output_box.x -popup->root->super.super.display_x,
+        .y = output_box.y -popup->root->super.super.display_y,
+        .width = output_box.width,
+        .height = output_box.height
+    };
+    wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
+}
+
 static void popup_handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_popup_layer* popup = wl_container_of(listener, popup, surface_commit);
+
+    if(popup->wlr_xdg_popup->base->initial_commit){
+        /* Also sends the initial configure */
+        popup_unconstrain(popup);
+    }
 
     wm_layout_damage_from(
             popup->root->super.super.wm_server->wm_layout,
@@ -121,6 +141,7 @@ static void handle_map(struct wl_listener* listener, void* data){
 static void handle_unmap(struct wl_listener* listener, void* data){
     struct wm_view_layer* view = wl_container_of(listener, view, unmap);
     view->super.mapped = false;
+    view->configured = false;
     wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
 
@@ -153,6 +174,11 @@ static void handle_new_subsurface(struct wl_listener* listener, void* data){
 
 static void handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_view_layer* view = wl_container_of(listener, view, surface_commit);
+
+    if(view->wlr_layer_surface->initial_commit && !view->configured && view->configure_width > 0 && view->configure_height > 0){
+        /* Client is about to map again - it is waiting for this */
+        wm_view_layer_request_size(&view->super, view->configure_width, view->configure_height);
+    }
 
     int width = view->wlr_layer_surface->surface->current.width;
     int height = view->wlr_layer_surface->surface->current.height;
@@ -189,10 +215,10 @@ void wm_layer_subsurface_init(struct wm_layer_subsurface* subsurface, struct wm_
     wl_list_init(&subsurface->subsurfaces);
 
     subsurface->map.notify = &subsurface_handle_map;
-    wl_signal_add(&wlr_subsurface->events.map, &subsurface->map);
+    wl_signal_add(&wlr_subsurface->surface->events.map, &subsurface->map);
 
     subsurface->unmap.notify = &subsurface_handle_unmap;
-    wl_signal_add(&wlr_subsurface->events.unmap, &subsurface->unmap);
+    wl_signal_add(&wlr_subsurface->surface->events.unmap, &subsurface->unmap);
 
     subsurface->destroy.notify = &subsurface_handle_destroy;
     wl_signal_add(&wlr_subsurface->events.destroy, &subsurface->destroy);
@@ -215,14 +241,23 @@ void wm_layer_subsurface_init(struct wm_layer_subsurface* subsurface, struct wm_
 
 }
 
+static void destroy_subsurfaces(struct wl_list* subsurfaces){
+    struct wm_layer_subsurface* subsurface, *tmp;
+    wl_list_for_each_safe(subsurface, tmp, subsurfaces, link){
+        wm_layer_subsurface_destroy(subsurface);
+    }
+}
+
 void wm_layer_subsurface_destroy(struct wm_layer_subsurface* subsurface){
+    destroy_subsurfaces(&subsurface->subsurfaces);
+
     wl_list_remove(&subsurface->link);
-    wl_list_remove(&subsurface->subsurfaces);
     wl_list_remove(&subsurface->map.link);
     wl_list_remove(&subsurface->unmap.link);
     wl_list_remove(&subsurface->destroy.link);
     wl_list_remove(&subsurface->new_subsurface.link);
     wl_list_remove(&subsurface->surface_commit.link);
+    free(subsurface);
 }
 
 /*
@@ -237,13 +272,13 @@ void wm_popup_layer_init(struct wm_popup_layer* popup, struct wm_view_layer* roo
     wl_list_init(&popup->popups);
 
     popup->map.notify = &popup_handle_map;
-    wl_signal_add(&wlr_xdg_popup->base->events.map, &popup->map);
+    wl_signal_add(&wlr_xdg_popup->base->surface->events.map, &popup->map);
 
     popup->unmap.notify = &popup_handle_unmap;
-    wl_signal_add(&wlr_xdg_popup->base->events.unmap, &popup->unmap);
+    wl_signal_add(&wlr_xdg_popup->base->surface->events.unmap, &popup->unmap);
 
     popup->destroy.notify = &popup_handle_destroy;
-    wl_signal_add(&wlr_xdg_popup->base->events.destroy, &popup->destroy);
+    wl_signal_add(&wlr_xdg_popup->events.destroy, &popup->destroy);
 
     popup->new_popup.notify = &popup_handle_new_popup;
     wl_signal_add(&wlr_xdg_popup->base->events.new_popup, &popup->new_popup);
@@ -253,18 +288,6 @@ void wm_popup_layer_init(struct wm_popup_layer* popup, struct wm_view_layer* roo
 
     popup->surface_commit.notify = &popup_handle_surface_commit;
     wl_signal_add(&wlr_xdg_popup->base->surface->events.commit, &popup->surface_commit);
-
-    /* Unconstrain popup */
-    struct wlr_box output_box; 
-    wlr_output_layout_get_box(
-            popup->root->super.super.wm_server->wm_layout->wlr_output_layout, popup->root->wlr_layer_surface->output, &output_box);
-    struct wlr_box box = {
-        .x = output_box.x -popup->root->super.super.display_x,
-        .y = output_box.y -popup->root->super.super.display_y,
-        .width = output_box.width,
-        .height = output_box.height
-    };
-    wlr_xdg_popup_unconstrain_from_box(popup->wlr_xdg_popup, &box);
 
     struct wlr_subsurface* ss;
     wl_list_for_each(ss, &wlr_xdg_popup->base->surface->current.subsurfaces_below, current.link){
@@ -280,7 +303,7 @@ void wm_popup_layer_init(struct wm_popup_layer* popup, struct wm_view_layer* roo
 void wm_popup_layer_destroy(struct wm_popup_layer* popup){
     wl_list_remove(&popup->link);
     wl_list_remove(&popup->popups);
-    wl_list_remove(&popup->subsurfaces);
+    destroy_subsurfaces(&popup->subsurfaces);
 
     wl_list_remove(&popup->map.link);
     wl_list_remove(&popup->unmap.link);
@@ -303,10 +326,10 @@ void wm_view_layer_init(struct wm_view_layer* view, struct wm_server* server, st
     wl_list_init(&view->subsurfaces);
 
     view->map.notify = &handle_map;
-    wl_signal_add(&surface->events.map, &view->map);
+    wl_signal_add(&surface->surface->events.map, &view->map);
 
     view->unmap.notify = &handle_unmap;
-    wl_signal_add(&surface->events.unmap, &view->unmap);
+    wl_signal_add(&surface->surface->events.unmap, &view->unmap);
 
     view->destroy.notify = &handle_destroy;
     wl_signal_add(&surface->events.destroy, &view->destroy);
@@ -330,12 +353,15 @@ void wm_view_layer_init(struct wm_view_layer* view, struct wm_server* server, st
 
     wm_callback_init_view(&view->super);
     wm_callback_update_view(&view->super);
+
+    /* Views are created during the initial commit */
+    handle_surface_commit(&view->surface_commit, surface->surface);
 }
 
 static void wm_view_layer_destroy(struct wm_view* super){
     struct wm_view_layer* view = wm_cast(wm_view_layer, super);
 
-    wl_list_remove(&view->subsurfaces);
+    destroy_subsurfaces(&view->subsurfaces);
     wl_list_remove(&view->popups);
 
     wl_list_remove(&view->map.link);
@@ -398,7 +424,14 @@ static void wm_view_layer_get_size(struct wm_view* super, int* width, int* heigh
 
 static void wm_view_layer_request_size(struct wm_view* super, int width, int height){
     struct wm_view_layer* view = wm_cast(wm_view_layer, super);
-    wlr_layer_surface_v1_configure(view->wlr_layer_surface, width, height);
+    view->configure_width = width;
+    view->configure_height = height;
+
+    /* wlroots allows configures only from the initial commit on until unmapped */
+    if(view->wlr_layer_surface->initialized){
+        wlr_layer_surface_v1_configure(view->wlr_layer_surface, width, height);
+        view->configured = true;
+    }
 }
 
 static void wm_view_layer_request_close(struct wm_view* super){

@@ -44,7 +44,8 @@ math           = meson.get_compiler('c').find_library('m')
 
 has_xwayland = xwayland.found() and get_option('xwayland').enabled()
 
-wlroots        = subproject('wlroots', default_options: ['default_library=static']).get_variable('wlroots')
+# werror is enabled by wlroots itself - do not let new warnings (compiler, libinput, ...) break the build
+wlroots        = subproject('wlroots', default_options: ['default_library=static', 'werror=false']).get_variable('wlroots')
 
 if has_xwayland
     add_project_arguments(

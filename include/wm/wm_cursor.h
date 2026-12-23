@@ -11,6 +11,9 @@ struct wm_layout;
 struct wm_output;
 struct wm_pointer;
 
+/* wlroots falls back to left_ptr if the theme does not provide it */
+#define WM_CURSOR_DEFAULT_IMAGE "default"
+
 struct wm_cursor {
     struct wm_seat* wm_seat;
 

@@ -74,6 +74,7 @@ Found:
             /* Tooltip, context-menu, more of a subsurface than a sub-view */
             struct wm_view_xwayland_child* child = calloc(1, sizeof(struct wm_view_xwayland_child));
 
+            if(view->initialized) wm_callback_destroy_view(&view->super);
             wm_view_xwayland_child_init(child, parent, view->wlr_xwayland_surface);
             wm_content_destroy(&view->super.super);
             free(view);
@@ -91,9 +92,6 @@ static void child_handle_map(struct wl_listener* listener, void* data){
     wm_layout_damage_from(
         child->parent->super.super.wm_server->wm_layout,
         &child->parent->super.super, child->wlr_xwayland_surface->surface);
-
-    assert(child->wlr_xwayland_surface->surface);
-    wl_signal_add(&child->wlr_xwayland_surface->surface->events.commit, &child->surface_commit);
 }
 
 static void child_handle_request_configure(struct wl_listener* listener, void* data){
@@ -111,6 +109,26 @@ static void child_handle_unmap(struct wl_listener* listener, void* data){
         child->parent->super.super.wm_server->wm_layout);
 }
 
+static void child_handle_associate(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland_child* child = wl_container_of(listener, child, associate);
+    struct wlr_surface* surface = child->wlr_xwayland_surface->surface;
+
+    wl_signal_add(&surface->events.map, &child->map);
+    wl_signal_add(&surface->events.unmap, &child->unmap);
+    wl_signal_add(&surface->events.commit, &child->surface_commit);
+    child->associated = true;
+}
+
+static void child_handle_dissociate(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland_child* child = wl_container_of(listener, child, dissociate);
+    if(!child->associated) return;
+
+    wl_list_remove(&child->map.link);
+    wl_list_remove(&child->unmap.link);
+    wl_list_remove(&child->surface_commit.link);
+    child->associated = false;
+}
+
 static void child_handle_destroy(struct wl_listener* listener, void* data){
     struct wm_view_xwayland_child* child = wl_container_of(listener, child, destroy);
     wm_view_xwayland_child_destroy(child);
@@ -118,6 +136,7 @@ static void child_handle_destroy(struct wl_listener* listener, void* data){
 
 static void child_handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_view_xwayland_child* child = wl_container_of(listener, child, surface_commit);
+    if(!child->mapped) return;
 
     wm_layout_damage_from(
         child->parent->super.super.wm_server->wm_layout,
@@ -133,10 +152,27 @@ static void handle_request_configure(struct wl_listener* listener, void* data){
     wlr_xwayland_surface_configure(view->wlr_xwayland_surface, box.x, box.y, event->width, event->height);
 }
 
-static void handle_set_pid(struct wl_listener* listener, void* data){
-    struct wm_view_xwayland* view = wl_container_of(listener, view, set_pid);
+static void handle_associate(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland* view = wl_container_of(listener, view, associate);
+    struct wlr_surface* surface = view->wlr_xwayland_surface->surface;
 
+    wl_signal_add(&surface->events.map, &view->map);
+    wl_signal_add(&surface->events.unmap, &view->unmap);
+    wl_signal_add(&surface->events.commit, &view->surface_commit);
+    view->associated = true;
+
+    /* All properties, in particular the PID, are known by now - this possibly frees the view */
     try_to_find_parent(view);
+}
+
+static void handle_dissociate(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland* view = wl_container_of(listener, view, dissociate);
+    if(!view->associated) return;
+
+    wl_list_remove(&view->map.link);
+    wl_list_remove(&view->unmap.link);
+    wl_list_remove(&view->surface_commit.link);
+    view->associated = false;
 }
 
 static void handle_set_parent(struct wl_listener* listener, void* data){
@@ -154,15 +190,15 @@ static void handle_map(struct wl_listener* listener, void* data){
     wm_view_get_info(&view->super, &title, &app_id, &role);
     wlr_log(WLR_DEBUG, "New wm_view (xwayland): %s, %s, %s", title, app_id, role);
 
-    wm_callback_init_view(&view->super);
+    if(!view->initialized){
+        wm_callback_init_view(&view->super);
+        view->initialized = true;
+    }
     view->super.mapped = true;
 
     wm_layout_damage_from(
         view->super.super.wm_server->wm_layout,
         &view->super.super, NULL);
-
-    assert(view->wlr_xwayland_surface->surface);
-    wl_signal_add(&view->wlr_xwayland_surface->surface->events.commit, &view->surface_commit);
 }
 
 static void handle_unmap(struct wl_listener* listener, void* data){
@@ -175,13 +211,14 @@ static void handle_unmap(struct wl_listener* listener, void* data){
 
 static void handle_destroy(struct wl_listener* listener, void* data){
     struct wm_view_xwayland* view = wl_container_of(listener, view, destroy);
-    wm_callback_destroy_view(&view->super);
+    if(view->initialized) wm_callback_destroy_view(&view->super);
     wm_content_destroy(&view->super.super);
     free(view);
 }
 
 static void handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_view_xwayland* view = wl_container_of(listener, view, surface_commit);
+    if(!view->super.mapped) return;
 
     wm_layout_damage_from(
             view->super.super.wm_server->wm_layout,
@@ -196,32 +233,42 @@ void wm_view_xwayland_child_init(struct wm_view_xwayland_child* child, struct wm
     child->parent = parent;
     child->wlr_xwayland_surface = surface;
 
-    child->map.notify = &child_handle_map;
-    wl_signal_add(&surface->events.map, &child->map);
+    child->associate.notify = &child_handle_associate;
+    wl_signal_add(&surface->events.associate, &child->associate);
+
+    child->dissociate.notify = &child_handle_dissociate;
+    wl_signal_add(&surface->events.dissociate, &child->dissociate);
 
     child->request_configure.notify = &child_handle_request_configure;
     wl_signal_add(&surface->events.request_configure, &child->request_configure);
 
+    /* Signals of the wlr_surface are added on associate */
+    child->map.notify = &child_handle_map;
     child->unmap.notify = &child_handle_unmap;
-    wl_signal_add(&surface->events.unmap, &child->unmap);
+    child->surface_commit.notify = &child_handle_surface_commit;
 
     child->destroy.notify = &child_handle_destroy;
     wl_signal_add(&surface->events.destroy, &child->destroy);
 
-    child->surface_commit.notify = &child_handle_surface_commit;
-    /* Signal is added on map */
-
     wl_list_insert(&parent->children, &child->link);
+
+    child->associated = false;
+    child->mapped = false;
+    if(surface->surface){
+        child_handle_associate(&child->associate, NULL);
+        if(surface->surface->mapped) child_handle_map(&child->map, NULL);
+    }
 }
 
 void wm_view_xwayland_child_destroy(struct wm_view_xwayland_child* child){
     wl_list_remove(&child->request_configure.link);
-    wl_list_remove(&child->map.link);
-    wl_list_remove(&child->unmap.link);
+    wl_list_remove(&child->associate.link);
+    child_handle_dissociate(&child->dissociate, NULL);
+    wl_list_remove(&child->dissociate.link);
     wl_list_remove(&child->destroy.link);
-    if(child->mapped) wl_list_remove(&child->surface_commit.link);
 
     wl_list_remove(&child->link);
+    free(child);
 }
 
 void wm_view_xwayland_init(struct wm_view_xwayland* view, struct wm_server* server, struct wlr_xwayland_surface* surface){
@@ -241,33 +288,48 @@ void wm_view_xwayland_init(struct wm_view_xwayland* view, struct wm_server* serv
     view->set_parent.notify = &handle_set_parent;
     wl_signal_add(&surface->events.set_parent, &view->set_parent);
 
-    view->set_pid.notify = &handle_set_pid;
-    wl_signal_add(&surface->events.set_pid, &view->set_pid);
+    view->associate.notify = &handle_associate;
+    wl_signal_add(&surface->events.associate, &view->associate);
 
-    view->map.notify = &handle_map;
-    wl_signal_add(&surface->events.map, &view->map);
-
-    view->unmap.notify = &handle_unmap;
-    wl_signal_add(&surface->events.unmap, &view->unmap);
+    view->dissociate.notify = &handle_dissociate;
+    wl_signal_add(&surface->events.dissociate, &view->dissociate);
 
     view->destroy.notify = &handle_destroy;
     wl_signal_add(&surface->events.destroy, &view->destroy);
 
+    /* Signals of the wlr_surface are added on associate */
+    view->map.notify = &handle_map;
+    view->unmap.notify = &handle_unmap;
     view->surface_commit.notify = &handle_surface_commit;
-    /* signal is added on map */
 
+    view->associated = false;
+    view->initialized = false;
 }
 
 static void wm_view_xwayland_destroy(struct wm_view* super){
     struct wm_view_xwayland* view = wm_cast(wm_view_xwayland, super);
 
+    /* Do not leave dangling references to this view */
+    struct wm_view_xwayland_child* child, *tmp;
+    wl_list_for_each_safe(child, tmp, &view->children, link){
+        wm_view_xwayland_child_destroy(child);
+    }
+
+    struct wm_content* it;
+    wl_list_for_each(it, &view->super.super.wm_server->wm_contents, link){
+        if(it->vtable != view->super.super.vtable) continue;
+        struct wm_view* it_view = wm_cast(wm_view, it);
+        if(it_view->vtable != view->super.vtable) continue;
+        struct wm_view_xwayland* it_xwayland = wm_cast(wm_view_xwayland, it_view);
+        if(it_xwayland->parent == view) it_xwayland->parent = NULL;
+    }
+
     wl_list_remove(&view->request_configure.link);
-    wl_list_remove(&view->set_pid.link);
     wl_list_remove(&view->set_parent.link);
-    wl_list_remove(&view->map.link);
-    wl_list_remove(&view->unmap.link);
+    wl_list_remove(&view->associate.link);
+    handle_dissociate(&view->dissociate, NULL);
+    wl_list_remove(&view->dissociate.link);
     wl_list_remove(&view->destroy.link);
-    if(view->super.mapped) wl_list_remove(&view->surface_commit.link);
 }
 
 static void wm_view_xwayland_get_credentials(struct wm_view* super, pid_t* pid, uid_t* uid, gid_t* gid){
@@ -346,7 +408,7 @@ static void wm_view_xwayland_set_fullscreen(struct wm_view* super, bool fullscre
 }
 static void wm_view_xwayland_set_maximized(struct wm_view* super, bool maximized){
     struct wm_view_xwayland* view = wm_cast(wm_view_xwayland, super);
-    wlr_xwayland_surface_set_maximized(view->wlr_xwayland_surface, maximized);
+    wlr_xwayland_surface_set_maximized(view->wlr_xwayland_surface, maximized, maximized);
 }
 static void wm_view_xwayland_set_activated(struct wm_view* super, bool activated){
     struct wm_view_xwayland* view = wm_cast(wm_view_xwayland, super);
@@ -383,6 +445,8 @@ static struct wlr_surface* wm_view_xwayland_surface_at(struct wm_view* super, do
         }
     }
 
+    if(!view->wlr_xwayland_surface->surface) return NULL;
+
     struct wlr_surface* surface = wlr_surface_surface_at(view->wlr_xwayland_surface->surface, at_x, at_y, sx, sy);
     if(surface){
         return surface;
@@ -410,7 +474,7 @@ static void child_iterator(struct wlr_surface* surface, int sx, int sy, void* _d
 
 static wm_surface_iterator_func_t __iterator;
 static void call_surface_iterator(struct wlr_surface* surface, int sx, int sy, void* data){
-    __iterator(surface, sx, sy, !wlr_surface_is_subsurface(surface), data);
+    __iterator(surface, sx, sy, wlr_subsurface_try_from_wlr_surface(surface) == NULL, data);
 }
 
 static void wm_view_xwayland_for_each_surface(struct wm_view* super, wm_surface_iterator_func_t iterator, void* user_data){

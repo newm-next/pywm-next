@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <wayland-server.h>
 #include <wlr/backend.h>
+#include <wlr/backend/drm.h>
 #include <wlr/backend/headless.h>
 #include <wlr/backend/multi.h>
 #include <wlr/types/wlr_compositor.h>
@@ -92,21 +93,69 @@ static void handle_new_output(struct wl_listener* listener, void* data){
     wm_layout_add_output(server->wm_layout, output);
 }
 
-static void handle_new_xdg_surface(struct wl_listener* listener, void* data){
-    wlr_log(WLR_DEBUG, "Server: New xdg surface");
+/*
+ * wlroots announces new shell surfaces on creation, i.e. before the client has provided
+ * any state (title, app_id, size, anchor, ...). Therefore creation of the view is
+ * postponed to the initial commit.
+ */
+struct wm_new_surface {
+    struct wm_server* wm_server;
 
-    struct wm_server* server = wl_container_of(listener, server, new_xdg_surface);
-    struct wlr_xdg_surface* surface = data;
+    /* Either or */
+    struct wlr_xdg_toplevel* wlr_xdg_toplevel;
+    struct wlr_layer_surface_v1* wlr_layer_surface;
 
-    if(surface->role == WLR_XDG_SURFACE_ROLE_POPUP){
-        /* Popups should be handled by the parent */
-        return;
+    struct wl_listener commit;
+    struct wl_listener destroy;
+};
+
+static void new_surface_destroy(struct wm_new_surface* new_surface){
+    wl_list_remove(&new_surface->commit.link);
+    wl_list_remove(&new_surface->destroy.link);
+    free(new_surface);
+}
+
+static void new_surface_handle_destroy(struct wl_listener* listener, void* data){
+    struct wm_new_surface* new_surface = wl_container_of(listener, new_surface, destroy);
+    new_surface_destroy(new_surface);
+}
+
+static void new_surface_handle_commit(struct wl_listener* listener, void* data){
+    struct wm_new_surface* new_surface = wl_container_of(listener, new_surface, commit);
+    struct wm_server* server = new_surface->wm_server;
+    struct wlr_xdg_toplevel* wlr_xdg_toplevel = new_surface->wlr_xdg_toplevel;
+    struct wlr_layer_surface_v1* wlr_layer_surface = new_surface->wlr_layer_surface;
+
+    if(!(wlr_xdg_toplevel ? wlr_xdg_toplevel->base->initial_commit : wlr_layer_surface->initial_commit)) return;
+
+    new_surface_destroy(new_surface);
+
+    if(wlr_xdg_toplevel){
+        struct wm_view_xdg* view = calloc(1, sizeof(struct wm_view_xdg));
+        wm_view_xdg_init(view, server, wlr_xdg_toplevel->base);
+    }else{
+        struct wm_view_layer* view = calloc(1, sizeof(struct wm_view_layer));
+        wm_view_layer_init(view, server, wlr_layer_surface);
     }
+}
 
-    wlr_xdg_surface_ping(surface);
+static void handle_new_xdg_toplevel(struct wl_listener* listener, void* data){
+    wlr_log(WLR_DEBUG, "Server: New xdg toplevel");
 
-    struct wm_view_xdg* view = calloc(1, sizeof(struct wm_view_xdg));
-    wm_view_xdg_init(view, server, surface);
+    struct wm_server* server = wl_container_of(listener, server, new_xdg_toplevel);
+    struct wlr_xdg_toplevel* toplevel = data;
+
+    wlr_xdg_surface_ping(toplevel->base);
+
+    struct wm_new_surface* new_surface = calloc(1, sizeof(struct wm_new_surface));
+    new_surface->wm_server = server;
+    new_surface->wlr_xdg_toplevel = toplevel;
+
+    new_surface->commit.notify = new_surface_handle_commit;
+    wl_signal_add(&toplevel->base->surface->events.commit, &new_surface->commit);
+
+    new_surface->destroy.notify = new_surface_handle_destroy;
+    wl_signal_add(&toplevel->events.destroy, &new_surface->destroy);
 }
 
 static void handle_new_layer_surface(struct wl_listener* listener, void* data){
@@ -115,9 +164,28 @@ static void handle_new_layer_surface(struct wl_listener* listener, void* data){
     struct wm_server* server = wl_container_of(listener, server, new_layer_surface);
     struct wlr_layer_surface_v1* surface = data;
 
+    struct wm_new_surface* new_surface = calloc(1, sizeof(struct wm_new_surface));
+    new_surface->wm_server = server;
+    new_surface->wlr_layer_surface = surface;
 
-    struct wm_view_layer* view = calloc(1, sizeof(struct wm_view_layer));
-    wm_view_layer_init(view, server, surface);
+    new_surface->commit.notify = new_surface_handle_commit;
+    wl_signal_add(&surface->surface->events.commit, &new_surface->commit);
+
+    new_surface->destroy.notify = new_surface_handle_destroy;
+    wl_signal_add(&surface->events.destroy, &new_surface->destroy);
+}
+
+static void handle_set_gamma(struct wl_listener* listener, void* data){
+    struct wm_server* server = wl_container_of(listener, server, set_gamma);
+    const struct wlr_gamma_control_manager_v1_set_gamma_event* event = data;
+
+    struct wm_output* output;
+    wl_list_for_each(output, &server->wm_layout->wm_outputs, link){
+        if(output->wlr_output == event->output){
+            output->gamma_changed = true;
+            wlr_output_schedule_frame(output->wlr_output);
+        }
+    }
 }
 
 #ifdef WM_HAS_XWAYLAND
@@ -168,7 +236,7 @@ static void handle_new_xdg_decoration(struct wl_listener* listener, void* data){
         struct wm_view* view = wm_cast(wm_view, content);
         if(!wm_view_is_xdg(view)) continue;
         struct wm_view_xdg* xdg_view = wm_cast(wm_view_xdg, view);
-        if(xdg_view->wlr_xdg_surface == wlr_deco->surface){
+        if(xdg_view->wlr_xdg_surface == wlr_deco->toplevel->base){
             wm_view_xdg_register_decoration(xdg_view, wlr_deco);
             found=true;
             break;
@@ -176,13 +244,71 @@ static void handle_new_xdg_decoration(struct wl_listener* listener, void* data){
     }
 
     if(!found){
-        wlr_log(WLR_INFO, "Could not find view for XDG toplevel decoration - setting default");
-        wlr_xdg_toplevel_decoration_v1_set_mode(
-                wlr_deco, server->wm_config->encourage_csd ?
+        /* Usually there is no initial commit yet - in this case the view registers the decoration on creation */
+        wlr_log(WLR_DEBUG, "Could not find view for XDG toplevel decoration - setting default");
+        wlr_deco->scheduled_mode = server->wm_config->encourage_csd ?
                 WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE :
-                WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+                WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+        if(wlr_deco->toplevel->base->initialized){
+            wlr_xdg_surface_schedule_configure(wlr_deco->toplevel->base);
+        }
     }
 
+}
+
+/*
+ * Terminate as soon as we lose one of the backends, e.g. the host compositor if running
+ * nested - wlroots simply destroys the backend in this case
+ */
+struct wm_backend_listener {
+    struct wl_list link; // wm_server::wm_backend_listeners
+    struct wm_server* wm_server;
+    struct wlr_backend* wlr_backend;
+    struct wl_listener destroy;
+};
+
+static void backend_listener_destroy(struct wm_backend_listener* backend_listener){
+    wl_list_remove(&backend_listener->destroy.link);
+    wl_list_remove(&backend_listener->link);
+    free(backend_listener);
+}
+
+static void handle_backend_destroy(struct wl_listener* listener, void* data){
+    struct wm_backend_listener* backend_listener = wl_container_of(listener, backend_listener, destroy);
+    struct wm_server* server = backend_listener->wm_server;
+
+    wlr_log(WLR_INFO, "Server: Lost backend - terminating");
+    if(backend_listener->wlr_backend == server->wlr_backend){
+        wl_list_remove(&server->new_input.link);
+        wl_list_remove(&server->new_output.link);
+        server->wlr_backend = NULL;
+    }
+    backend_listener_destroy(backend_listener);
+
+    wl_display_terminate(server->wl_display);
+}
+
+static void add_backend_listener(struct wlr_backend* backend, void* data){
+    struct wm_server* server = data;
+
+    /* Secondary GPUs may come and go */
+    if(wlr_backend_is_drm(backend) && wlr_drm_backend_get_parent(backend)) return;
+
+    struct wm_backend_listener* backend_listener = calloc(1, sizeof(struct wm_backend_listener));
+    backend_listener->wm_server = server;
+    backend_listener->wlr_backend = backend;
+    wl_list_insert(&server->wm_backend_listeners, &backend_listener->link);
+
+    backend_listener->destroy.notify = handle_backend_destroy;
+    wl_signal_add(&backend->events.destroy, &backend_listener->destroy);
+}
+
+/* The backends were first to register, i.e. outputs are up-to-date already */
+static void handle_session_active(struct wl_listener* listener, void* data){
+    struct wm_server* server = wl_container_of(listener, server, session_active);
+    if(server->wlr_session->active){
+        wm_layout_resume(server->wm_layout);
+    }
 }
 
 static void handle_ready(struct wl_listener* listener, void* data){
@@ -235,8 +361,14 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->wl_display = wl_display_create();
     assert(server->wl_display);
 
+    /* Event loop */
+    server->wl_event_loop =
+        wl_display_get_event_loop(server->wl_display);
+    assert(server->wl_event_loop);
+
     /* Backend */
-    server->wlr_backend = wlr_backend_autocreate(server->wl_display);
+    server->wlr_session = NULL;
+    server->wlr_backend = wlr_backend_autocreate(server->wl_event_loop, &server->wlr_session);
     assert(server->wlr_backend);
 
     /* Renderer */
@@ -247,15 +379,10 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->wlr_allocator = wlr_allocator_autocreate(server->wlr_backend,
         server->wm_renderer->wlr_renderer);
 
-    /* Event loop */
-    server->wl_event_loop = 
-        wl_display_get_event_loop(server->wl_display);
-    assert(server->wl_event_loop);
-
 
     /* Compositor and protocols */
     server->wlr_compositor = 
-        wlr_compositor_create(server->wl_display, server->wm_renderer->wlr_renderer);
+        wlr_compositor_create(server->wl_display, 5, server->wm_renderer->wlr_renderer);
     assert(server->wlr_compositor);
 
     server->wlr_subcompositor = 
@@ -264,10 +391,10 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->wlr_data_device_manager = wlr_data_device_manager_create(server->wl_display);
     assert(server->wlr_data_device_manager);
 
-    server->wlr_xdg_shell = wlr_xdg_shell_create(server->wl_display);
+    server->wlr_xdg_shell = wlr_xdg_shell_create(server->wl_display, 2);
     assert(server->wlr_xdg_shell);
 
-    server->wlr_layer_shell = wlr_layer_shell_v1_create(server->wl_display);
+    server->wlr_layer_shell = wlr_layer_shell_v1_create(server->wl_display, 4);
     assert(server->wlr_layer_shell);
 
     server->wlr_server_decoration_manager = wlr_server_decoration_manager_create(server->wl_display);
@@ -279,7 +406,8 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     wlr_screencopy_manager_v1_create(server->wl_display);
     wlr_data_control_manager_v1_create(server->wl_display);
     wlr_primary_selection_v1_device_manager_create(server->wl_display);
-    wlr_gamma_control_manager_v1_create(server->wl_display);
+    server->wlr_gamma_control_manager = wlr_gamma_control_manager_v1_create(server->wl_display);
+    assert(server->wlr_gamma_control_manager);
     wlr_viewporter_create(server->wl_display);
 
 #ifdef WM_HAS_XWAYLAND
@@ -314,10 +442,19 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 
 
     /* Additional headless backend for vnc */
-    server->wlr_headless_backend = wlr_headless_backend_create(server->wl_display);
+    server->wlr_headless_backend = wlr_headless_backend_create(server->wl_event_loop);
     wlr_multi_backend_add(server->wlr_backend, server->wlr_headless_backend);
 
+    wl_list_init(&server->wm_backend_listeners);
+    add_backend_listener(server->wlr_backend, server);
+    wlr_multi_for_each_backend(server->wlr_backend, add_backend_listener, server);
+
     /* Handlers */
+    server->session_active.notify = handle_session_active;
+    if(server->wlr_session){
+        wl_signal_add(&server->wlr_session->events.active, &server->session_active);
+    }
+
     server->new_input.notify = handle_new_input;
     wl_signal_add(&server->wlr_backend->events.new_input, &server->new_input);
 
@@ -330,8 +467,8 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->new_output.notify = handle_new_output;
     wl_signal_add(&server->wlr_backend->events.new_output, &server->new_output);
 
-    server->new_xdg_surface.notify = handle_new_xdg_surface;
-    wl_signal_add(&server->wlr_xdg_shell->events.new_surface, &server->new_xdg_surface);
+    server->new_xdg_toplevel.notify = handle_new_xdg_toplevel;
+    wl_signal_add(&server->wlr_xdg_shell->events.new_toplevel, &server->new_xdg_toplevel);
 
     server->new_layer_surface.notify = handle_new_layer_surface;
     wl_signal_add(&server->wlr_layer_shell->events.new_surface, &server->new_layer_surface);
@@ -342,6 +479,9 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 
     server->new_xdg_decoration.notify = handle_new_xdg_decoration;
     wl_signal_add(&server->wlr_xdg_decoration_manager->events.new_toplevel_decoration, &server->new_xdg_decoration);
+
+    server->set_gamma.notify = handle_set_gamma;
+    wl_signal_add(&server->wlr_gamma_control_manager->events.set_gamma, &server->set_gamma);
 
 #ifdef WM_HAS_XWAYLAND
     if(server->wlr_xwayland){
@@ -369,21 +509,59 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
 }
 
 void wm_server_destroy(struct wm_server* server){
-    wm_renderer_destroy(server->wm_renderer);
-    wm_layout_destroy(server->wm_layout);
-    wm_seat_destroy(server->wm_seat);
-    wm_idle_inhibit_destroy(server->wm_idle_inhibit);
-    wm_config_destroy(server->wm_config);
-
-    free(server->wm_renderer);
-    free(server->wm_layout);
-    free(server->wm_seat);
-    free(server->wm_idle_inhibit);
+    /* wlroots insists on all listeners being removed prior to destroying an object */
+    struct wm_backend_listener* backend_listener, *tmp_listener;
+    wl_list_for_each_safe(backend_listener, tmp_listener, &server->wm_backend_listeners, link){
+        backend_listener_destroy(backend_listener);
+    }
+    if(server->wlr_backend){
+        wl_list_remove(&server->new_input.link);
+        wl_list_remove(&server->new_output.link);
+    }
+    if(server->wlr_session){
+        wl_list_remove(&server->session_active.link);
+    }
+    wl_list_remove(&server->new_virtual_pointer.link);
+    wl_list_remove(&server->new_virtual_keyboard.link);
+    wl_list_remove(&server->new_xdg_toplevel.link);
+    wl_list_remove(&server->new_layer_surface.link);
+    wl_list_remove(&server->new_server_decoration.link);
+    wl_list_remove(&server->new_xdg_decoration.link);
+    wl_list_remove(&server->set_gamma.link);
+    wl_event_source_remove(server->callback_timer);
 
 #ifdef WM_HAS_XWAYLAND
-    wlr_xwayland_destroy(server->wlr_xwayland);
+    if(server->wlr_xwayland){
+        wl_list_remove(&server->new_xwayland_surface.link);
+        wl_list_remove(&server->xwayland_ready.link);
+        wlr_xwayland_destroy(server->wlr_xwayland);
+    }
 #endif
+
+    /* Destroys all views, then all outputs and input devices */
     wl_display_destroy_clients(server->wl_display);
+    if(server->wlr_backend) wlr_backend_destroy(server->wlr_backend);
+
+    /* What is left are widgets and composites */
+    struct wm_content* content, *tmp_content;
+    wl_list_for_each_safe(content, tmp_content, &server->wm_contents, link){
+        wm_content_destroy(content);
+        free(content);
+    }
+
+    wm_idle_inhibit_destroy(server->wm_idle_inhibit);
+    wm_seat_destroy(server->wm_seat);
+    wm_layout_destroy(server->wm_layout);
+    wlr_allocator_destroy(server->wlr_allocator);
+    wm_renderer_destroy(server->wm_renderer);
+    wlr_xcursor_manager_destroy(server->wlr_xcursor_manager);
+    wm_config_destroy(server->wm_config);
+
+    free(server->wm_idle_inhibit);
+    free(server->wm_seat);
+    free(server->wm_layout);
+    free(server->wm_renderer);
+
     wl_display_destroy(server->wl_display);
 }
 
@@ -491,8 +669,6 @@ void wm_server_open_virtual_output(struct wm_server* server, const char* name){
         wlr_log(WLR_ERROR, "Failed to create virtual output");
         return;
     }
-
-    strcpy(new_output->name, name);
 }
 
 void wm_server_close_virtual_output(struct wm_server* server, const char* name){
@@ -601,10 +777,10 @@ void wm_server_reconfigure(struct wm_server* server){
 
 #ifdef WM_HAS_XWAYLAND
     struct wlr_xcursor* xcursor = wlr_xcursor_manager_get_xcursor(server->wlr_xcursor_manager, "left_ptr", 1);
-    if(server->wm_config->enable_xwayland && xcursor){
+    if(server->wlr_xwayland && xcursor){
         struct wlr_xcursor_image* image = xcursor->images[0];
         wlr_xwayland_set_cursor(server->wlr_xwayland,
-                image->buffer, image->width * 4, image->width, image->height, image->hotspot_x, image->hotspot_y);
+                wlr_xcursor_image_get_buffer(image), image->hotspot_x, image->hotspot_y);
     }
 #endif
 

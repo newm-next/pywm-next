@@ -19,15 +19,18 @@
     {
       packages.pywm-next = (
         pkgs.python3.pkgs.buildPythonPackage rec {
-          pname = "pywm-next";
-          version = "0.4.2";
+          pname = "pywm";
+          version = "0.3.1";
+          pyproject = true;
+          build-system = [ pkgs.python3.pkgs.setuptools ];
 
           # BEGIN f**king subprojects bug workaround for 'src = ./.'
           srcs = [
             ./.
             (builtins.fetchGit {
-              url = "https://github.com/newm-next/wlroots";
-              submodules = true;
+              url = "https://gitlab.freedesktop.org/wlroots/wlroots.git";
+              ref = "refs/tags/0.20.3";
+              rev = "4748d7d6088bf598e8f0858f128b9d2c99f3f6e0";
             })
           ];
 
@@ -76,10 +79,17 @@
           buildInputs = with pkgs; [
             libGL
             wayland
+            wayland-scanner
             wayland-protocols
             libinput
             libxkbcommon
             pixman
+            libdrm
+            libgbm
+            hwdata
+            libdisplay-info
+            libliftoff
+            lcms2
             vulkan-loader
             mesa
             seatd
@@ -132,10 +142,17 @@
           buildInputs = with pkgs; [ 
             libGL
             wayland
+            wayland-scanner
             wayland-protocols
             libinput
             libxkbcommon
             pixman
+            libdrm
+            libgbm
+            hwdata
+            libdisplay-info
+            libliftoff
+            lcms2
             seatd
             vulkan-loader
             mesa
