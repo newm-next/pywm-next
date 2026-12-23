@@ -251,6 +251,8 @@ void wm_renderer_add_primitive_shader(struct wm_renderer *renderer,
     renderer->primitive_shaders[i].alpha = glGetUniformLocation(renderer->primitive_shaders[i].shader, "alpha");
     renderer->primitive_shaders[i].width = glGetUniformLocation(renderer->primitive_shaders[i].shader, "width");
     renderer->primitive_shaders[i].height = glGetUniformLocation(renderer->primitive_shaders[i].shader, "height");
+    renderer->primitive_shaders[i].cornerradius = glGetUniformLocation(renderer->primitive_shaders[i].shader, "cornerradius");
+    renderer->primitive_shaders[i].scale = glGetUniformLocation(renderer->primitive_shaders[i].shader, "scale");
     renderer->primitive_shaders[i].pos_attrib = glGetAttribLocation(renderer->primitive_shaders[i].shader, "pos");
     renderer->primitive_shaders[i].tex_attrib = glGetAttribLocation(renderer->primitive_shaders[i].shader, "texcoord");
 
@@ -361,7 +363,8 @@ static bool render_subtexture_with_matrix(
 
     push_gles2_debug(gles2_renderer);
 
-    if (!texture->has_alpha && alpha == 1.0) {
+    /* Corners are blended */
+    if (!texture->has_alpha && alpha == 1.0 && corner_radius <= 0.) {
         glDisable(GL_BLEND);
     } else {
         glEnable(GL_BLEND);
@@ -371,7 +374,10 @@ static bool render_subtexture_with_matrix(
     glBindTexture(texture->target, texture->tex);
 
     glTexParameteri(texture->target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    /* Crisp on HiDPI outputs, smooth while animating */
+    double magnify = display_box->width / box->width;
+    glTexParameteri(texture->target, GL_TEXTURE_MAG_FILTER,
+            fabs(magnify - round(magnify)) * box->width < 1. ? GL_NEAREST : GL_LINEAR);
 
     glUseProgram(shader->shader);
 
@@ -422,7 +428,7 @@ static bool render_subtexture_with_matrix(
 
 static void render_primitive_with_matrix(
     struct wm_renderer *renderer,
-    const struct wlr_fbox *box, const float matrix[static 9], float alpha, const GLint* params_int, const GLfloat* params_float){
+    const struct wlr_fbox *box, const float matrix[static 9], float alpha, float corner_radius, float scale, const GLint* params_int, const GLfloat* params_float){
 
     struct wlr_gles2_renderer *gles2_renderer =
         gles2_get_renderer(renderer->wlr_renderer);
@@ -444,6 +450,8 @@ static void render_primitive_with_matrix(
     glUniform1f(renderer->primitive_shader_selected->alpha, alpha);
     glUniform1f(renderer->primitive_shader_selected->width, box->width);
     glUniform1f(renderer->primitive_shader_selected->height, box->height);
+    glUniform1f(renderer->primitive_shader_selected->cornerradius, corner_radius);
+    glUniform1f(renderer->primitive_shader_selected->scale, scale);
 
     if(renderer->primitive_shader_selected->n_params_int){
         glUniform1iv(renderer->primitive_shader_selected->params_int, renderer->primitive_shader_selected->n_params_int, params_int);
@@ -882,7 +890,7 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
 void wm_renderer_render_primitive(struct wm_renderer* renderer,
                                   pixman_region32_t* damage,
                                   struct wlr_box* box,
-                                  double opacity, int* params_int, float* params_float){
+                                  double opacity, double corner_radius, int* params_int, float* params_float){
 
     if(renderer->mode == WM_RENDERER_WLR){
         pass_add_rect(renderer, damage, box, (float[]){0.0, 0.0, 0.0, 0.2}, WLR_RENDER_BLEND_MODE_PREMULTIPLIED);
@@ -922,7 +930,7 @@ void wm_renderer_render_primitive(struct wm_renderer* renderer,
         wm_renderer_scissor(renderer, &inters);
 
         render_primitive_with_matrix(
-            renderer, &fbox, matrix, opacity, params_int, params_float);
+            renderer, &fbox, matrix, opacity, corner_radius, renderer->current->wlr_output->scale, params_int, params_float);
     }
 #endif
 }

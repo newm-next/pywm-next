@@ -6,35 +6,16 @@ varying vec2 v_texcoord;
 uniform float width;
 uniform float height;
 
+/* Signed distance to a rounded rectangle, negative inside */
+float rounded_rect(vec2 p, vec2 size, float radius){
+    vec2 q = abs(p - 0.5*size) - 0.5*size + radius;
+    return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - radius;
+}
+
 void main() {
-    if(v_texcoord.x*width > width - params_float[9] &&  v_texcoord.y*height > height - params_float[9]){
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(width - params_float[9], height - params_float[9])) > params_float[9]) discard;
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(width - params_float[9], height - params_float[9])) < params_float[9] - params_float[10]) discard;
-
-    }else if(v_texcoord.x*width > width - params_float[9] &&  v_texcoord.y*height < params_float[9]){
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(width - params_float[9], params_float[9])) > params_float[9]) discard;
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(width - params_float[9], params_float[9])) < params_float[9] - params_float[10]) discard;
-
-    }else if(v_texcoord.x*width < params_float[9] &&  v_texcoord.y*height > height - params_float[9]){
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(params_float[9], height - params_float[9])) > params_float[9]) discard;
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(params_float[9], height - params_float[9])) < params_float[9] - params_float[10]) discard;
-
-    }else if(v_texcoord.x*width < params_float[9] &&  v_texcoord.y*height < params_float[9]){
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(params_float[9], params_float[9])) > params_float[9]) discard;
-        if(length(vec2(v_texcoord.x*width, v_texcoord.y*height) - 
-                    vec2(params_float[9], params_float[9])) < params_float[9] - params_float[10]) discard;
-
-    }else{
-        if(v_texcoord.x*width > params_float[10] && v_texcoord.x*width < width - params_float[10] &&
-            v_texcoord.y*height > params_float[10] && v_texcoord.y*height < height - params_float[10]) discard;
-    }
+    float d = rounded_rect(v_texcoord * vec2(width, height), vec2(width, height), params_float[9]);
+    float coverage = clamp(0.5 - d, 0., 1.) * clamp(d + params_float[10] + 0.5, 0., 1.);
+    if(coverage <= 0.) discard;
 
 		vec4 color1 = vec4(
 				params_float[0],
@@ -56,6 +37,6 @@ void main() {
 		vec2 direction = vec2(cos(angle), sin(angle));
 		float gradient_factor = dot(v_texcoord - 0.5, direction) + 0.5;
 
-		gl_FragColor = mix(color1, color2, gradient_factor);
+		gl_FragColor = mix(color1, color2, gradient_factor) * coverage;
 }
 

@@ -59,6 +59,8 @@ struct wm_renderer_primitive_shader {
 
     GLint width;
     GLint height;
+    GLint cornerradius;
+    GLint scale;
 
     /* Additional parameters */
     int n_params_int;
@@ -202,7 +204,7 @@ void wm_renderer_render_texture_at(struct wm_renderer *renderer,
 void wm_renderer_render_primitive(struct wm_renderer* renderer,
                                   pixman_region32_t* damage,
                                   struct wlr_box* box,
-                                  double opacity, int* params_int, float* params_float);
+                                  double opacity, double corner_radius, int* params_int, float* params_float);
 
 void wm_renderer_apply_blur(struct wm_renderer* renderer,
                             pixman_region32_t* damage,

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "wm/wm_widget.h"
 #include "wm/wm_server.h"
@@ -105,8 +106,12 @@ static void wm_widget_render(struct wm_content* super, struct wm_output* output,
         if(!wm_renderer_check_primitive_params(output->wm_server->wm_renderer, widget->primitive.n_params_int, widget->primitive.n_params_float)){
             return;
         }
+        /* Without the pywm renderer primitives are plain rectangles, better no shadow at all then */
+        if(output->wm_server->wm_renderer->mode == WM_RENDERER_WLR && !strcmp(widget->primitive.name, "shadow")) return;
+
         wm_renderer_render_primitive(output->wm_server->wm_renderer, output_damage, &box,
                 wm_content_get_opacity(super) * (1. - (super->lock_enabled ? 0.0 : super->wm_server->lock_perc)),
+                wm_content_get_corner_radius(super) * output->wlr_output->scale,
                 widget->primitive.params_int, widget->primitive.params_float);
 #endif
     }

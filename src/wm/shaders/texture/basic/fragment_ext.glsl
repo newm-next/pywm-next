@@ -27,26 +27,17 @@ void main() {
     if(y < padding_t) discard;
     if(x > width - padding_r) discard;
     if(y > height - padding_b) discard;
-    if(x < cornerradius + padding_l && y < cornerradius + padding_t){
-        if(length(vec2(x, y) -
-                vec2(cornerradius + padding_l, cornerradius + padding_t)) > cornerradius)
-            discard;
-    }
-    if(x > width - cornerradius - padding_r && y < cornerradius + padding_t){
-        if(length(vec2(x, y) -
-                vec2(width - cornerradius - padding_r, cornerradius + padding_t)) > cornerradius)
-            discard;
-    }
-    if(x < cornerradius + padding_l && y > height - cornerradius - padding_b){
-        if(length(vec2(x, y) -
-                vec2(cornerradius + padding_l, height - cornerradius - padding_b)) > cornerradius)
-            discard;
-    }
-    if(x > width - cornerradius - padding_r && y > height - cornerradius - padding_b){
-        if(length(vec2(x, y) - 
-                    vec2(width - cornerradius - padding_r, height - cornerradius - padding_b)) > cornerradius)
-            discard;
+    /* Antialiased corners */
+    float coverage = 1.;
+    if(cornerradius > 0.){
+        vec2 corner = vec2(
+            max(cornerradius + padding_l - x, x - (width - cornerradius - padding_r)),
+            max(cornerradius + padding_t - y, y - (height - cornerradius - padding_b)));
+        if(corner.x > 0. && corner.y > 0.){
+            coverage = clamp(cornerradius - length(corner) + 0.5, 0., 1.);
+            if(coverage <= 0.) discard;
+        }
     }
 
-    gl_FragColor = texture2D(texture0, v_texcoord) * alpha;
+    gl_FragColor = texture2D(texture0, v_texcoord) * alpha * coverage;
 };
