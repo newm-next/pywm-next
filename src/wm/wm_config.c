@@ -51,6 +51,7 @@ void wm_config_init_default(struct wm_config *config) {
     config->tap_to_click = true;
 
     config->focus_follows_mouse = true;
+    config->resize_blend_time = 0.15;
     config->constrain_popups_to_toplevel = false;
 
     config->encourage_csd = true;

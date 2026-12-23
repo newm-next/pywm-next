@@ -95,6 +95,7 @@ Configuration is handled via key-value pairs given to the `PyWM` contructor:
 | `tap_to_click`                  | `True`     | Boolean: On tocuhpads use tap for click enter                                                           |
 | `natural_scroll`                | `True`     | Boolean: On touchpads use natural scrolling enter                                                       |
 | `focus_follows_mouse`           | `True`     | Boolean: `Focus` window upon mouse enter                                                                |
+| `resize_blend_time`             | `0.15`     | Number: Seconds to blend from the old into the new contents of a window resized while animated (or 0)   |
 | `contstrain_popups_to_toplevel` | `False`    | Boolean: Try to keep popups contrained within their window                                              |
 | `encourage_csd`                 | `True`     | Boolean: Encourage clients to show client-side-decorations (see `wlr_server_decoration_manager`)        |
 | `debug`                         | `False`    | Boolean: Loglevel debug plus output debug information to stdout on every F1 press                       |

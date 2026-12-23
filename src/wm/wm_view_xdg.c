@@ -310,6 +310,13 @@ static void handle_surface_ack_configure(struct wl_listener* listener, void* dat
     possibly_update_size(view);
 }
 
+static void handle_surface_client_commit(struct wl_listener* listener, void* data){
+    struct wm_view_xdg* view = wl_container_of(listener, view, surface_client_commit);
+
+    struct wlr_box* geometry = &view->wlr_xdg_surface->geometry;
+    wm_view_before_commit(&view->super, view->wlr_xdg_surface->surface, geometry->x, geometry->y, geometry->width, geometry->height);
+}
+
 static void handle_surface_commit(struct wl_listener* listener, void* data){
     struct wm_view_xdg* view = wl_container_of(listener, view, surface_commit);
 
@@ -536,6 +543,9 @@ void wm_view_xdg_init(struct wm_view_xdg* view, struct wm_server* server, struct
     view->surface_commit.notify = &handle_surface_commit;
     wl_signal_add(&surface->surface->events.commit, &view->surface_commit);
 
+    view->surface_client_commit.notify = &handle_surface_client_commit;
+    wl_signal_add(&surface->surface->events.client_commit, &view->surface_client_commit);
+
     view->surface_configure.notify = &handle_surface_configure;
     wl_signal_add(&surface->events.configure, &view->surface_configure);
 
@@ -609,6 +619,7 @@ static void wm_view_xdg_destroy(struct wm_view* super){
     wl_list_remove(&view->new_subsurface.link);
 
     wl_list_remove(&view->surface_commit.link);
+    wl_list_remove(&view->surface_client_commit.link);
     wl_list_remove(&view->surface_configure.link);
     wl_list_remove(&view->surface_ack_configure.link);
 

@@ -37,6 +37,15 @@ struct wm_view {
     /* See wm_view_track_surfaces */
     struct wl_array surfaces; // struct wm_view_surface
     struct wl_array surfaces_changed; // struct wm_view_surface
+
+    /*
+     * What the view looked like before its client resized it. While it is animated it is displayed scaled, blending into the
+     * new contents hides the sudden change of scale. See wm_view_before_commit
+     */
+    struct {
+        struct wlr_texture* texture; // Possibly NULL
+        double started_msec;
+    } snapshot;
 };
 
 void wm_view_base_init(struct wm_view* view, struct wm_server* server);
@@ -47,6 +56,12 @@ void wm_view_base_init(struct wm_view* view, struct wm_server* server);
  * prior to damaging the view.
  */
 void wm_view_track_surfaces(struct wm_view* view);
+
+/*
+ * To be called when the client has committed a new state of the main surface, but before it is applied. width and height
+ * are the current size of the view (without e.g. client-side shadows, whose size is the offset)
+ */
+void wm_view_before_commit(struct wm_view* view, struct wlr_surface* surface, int offset_x, int offset_y, int width, int height);
 
 void wm_view_set_inhibiting_idle(struct wm_view* view, bool inhibiting_idle);
 bool wm_view_is_inhibiting_idle(struct wm_view* view);

@@ -52,6 +52,7 @@ struct wm_view_xwayland {
     struct wl_listener map;
     struct wl_listener unmap;
     struct wl_listener destroy;
+    struct wl_listener surface_client_commit;
     struct wl_listener surface_commit;
 };
 

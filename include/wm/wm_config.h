@@ -50,6 +50,9 @@ struct wm_config {
 
     int focus_follows_mouse;
 
+    /* Seconds to blend from the old to the new contents of a view resized during an animation, 0 to disable */
+    double resize_blend_time;
+
     int constrain_popups_to_toplevel;
 
     int encourage_csd;

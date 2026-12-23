@@ -152,6 +152,14 @@ static void handle_request_configure(struct wl_listener* listener, void* data){
     wlr_xwayland_surface_configure(view->wlr_xwayland_surface, box.x, box.y, event->width, event->height);
 }
 
+static void handle_surface_client_commit(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland* view = wl_container_of(listener, view, surface_client_commit);
+
+    /* The size of the xwayland surface is the new one already */
+    struct wlr_surface* surface = view->wlr_xwayland_surface->surface;
+    wm_view_before_commit(&view->super, surface, 0, 0, surface->current.width, surface->current.height);
+}
+
 static void handle_associate(struct wl_listener* listener, void* data){
     struct wm_view_xwayland* view = wl_container_of(listener, view, associate);
     struct wlr_surface* surface = view->wlr_xwayland_surface->surface;
@@ -159,6 +167,7 @@ static void handle_associate(struct wl_listener* listener, void* data){
     wl_signal_add(&surface->events.map, &view->map);
     wl_signal_add(&surface->events.unmap, &view->unmap);
     wl_signal_add(&surface->events.commit, &view->surface_commit);
+    wl_signal_add(&surface->events.client_commit, &view->surface_client_commit);
     view->associated = true;
 
     /* All properties, in particular the PID, are known by now - this possibly frees the view */
@@ -172,6 +181,7 @@ static void handle_dissociate(struct wl_listener* listener, void* data){
     wl_list_remove(&view->map.link);
     wl_list_remove(&view->unmap.link);
     wl_list_remove(&view->surface_commit.link);
+    wl_list_remove(&view->surface_client_commit.link);
     view->associated = false;
 }
 
@@ -301,6 +311,7 @@ void wm_view_xwayland_init(struct wm_view_xwayland* view, struct wm_server* serv
     view->map.notify = &handle_map;
     view->unmap.notify = &handle_unmap;
     view->surface_commit.notify = &handle_surface_commit;
+    view->surface_client_commit.notify = &handle_surface_client_commit;
 
     view->associated = false;
     view->initialized = false;

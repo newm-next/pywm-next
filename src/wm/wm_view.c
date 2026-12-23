@@ -6,6 +6,12 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 #include <wlr/util/region.h>
+#include <wlr/types/wlr_buffer.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/drm_format_set.h>
+#include <wlr/render/pass.h>
+#include <wlr/util/transform.h>
+#include <drm_fourcc.h>
 
 #include <wlr/types/wlr_presentation_time.h>
 #include "wm/wm_view.h"
@@ -14,11 +20,116 @@
 #include "wm/wm_renderer.h"
 #include "wm/wm_server.h"
 #include "wm/wm_layout.h"
+#include "wm/wm_config.h"
 #include "wm/wm.h"
 
 #include "wm/wm_util.h"
 
 struct wm_content_vtable wm_view_vtable;
+
+static double now_msec(void){
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000. + now.tv_nsec / 1000000.;
+}
+
+static void clear_snapshot(struct wm_view* view){
+    wlr_texture_destroy(view->snapshot.texture);
+    view->snapshot.texture = NULL;
+}
+
+/* 1 just after the client resized the view, 0 if there is nothing (left) to be blended */
+static double get_snapshot_opacity(struct wm_view* view){
+    if(!view->snapshot.texture) return 0.;
+
+    double duration = view->super.wm_server->wm_config->resize_blend_time * 1000.;
+    double at = duration > 0. ? (now_msec() - view->snapshot.started_msec) / duration : 1.;
+    if(at >= 1.) return 0.;
+    return 1. - at * at * (3. - 2. * at);
+}
+
+struct snapshot_data {
+    struct wlr_render_pass* pass;
+    int offset_x, offset_y;
+    double scale;
+};
+
+static void add_to_snapshot(struct wlr_surface* surface, int sx, int sy, bool constrained, void* data){
+    struct snapshot_data* sdata = data;
+
+    /* Popups are not scaled with their contents */
+    struct wlr_texture* texture = wlr_surface_get_texture(surface);
+    if(!constrained || !texture) return;
+
+    struct wlr_render_texture_options options = {
+        .texture = texture,
+        .dst_box = {
+            .x = round((sx - sdata->offset_x) * sdata->scale),
+            .y = round((sy - sdata->offset_y) * sdata->scale),
+            .width = round(surface->current.width * sdata->scale),
+            .height = round(surface->current.height * sdata->scale)
+        },
+        .transform = wlr_output_transform_invert(surface->current.transform),
+        .filter_mode = WLR_SCALE_FILTER_BILINEAR
+    };
+    wlr_surface_get_buffer_source_box(surface, &options.src_box);
+    wlr_render_pass_add_texture(sdata->pass, &options);
+}
+
+/*
+ * Has to be a copy: clients wait for their buffers to be released, some do not draw anything new before
+ */
+static struct wlr_texture* take_snapshot(struct wm_view* view, struct wlr_surface* surface, int offset_x, int offset_y, int width, int height){
+    struct wm_server* server = view->super.wm_server;
+    struct wlr_renderer* renderer = server->wm_renderer->wlr_renderer;
+
+    const struct wlr_drm_format_set* formats = wlr_renderer_get_texture_formats(renderer, WLR_BUFFER_CAP_DMABUF);
+    const struct wlr_drm_format* format = formats ? wlr_drm_format_set_get(formats, DRM_FORMAT_ARGB8888) : NULL;
+    if(!format) return NULL;
+
+    struct snapshot_data data = {
+        .offset_x = offset_x, .offset_y = offset_y,
+        .scale = surface->current.scale
+    };
+    width = round(width * data.scale);
+    height = round(height * data.scale);
+
+    struct wlr_buffer* buffer = wlr_allocator_create_buffer(server->wlr_allocator, width, height, format);
+    if(!buffer) return NULL;
+
+    struct wlr_texture* result = NULL;
+    data.pass = wlr_renderer_begin_buffer_pass(renderer, buffer, NULL);
+    if(data.pass){
+        wlr_render_pass_add_rect(data.pass, &(struct wlr_render_rect_options){
+            .box = { .width = width, .height = height },
+            .blend_mode = WLR_RENDER_BLEND_MODE_NONE
+        });
+        wm_view_for_each_surface(view, add_to_snapshot, &data);
+        if(wlr_render_pass_submit(data.pass)){
+            result = wlr_texture_from_buffer(renderer, buffer);
+        }
+    }
+    /* Lives as long as the texture */
+    wlr_buffer_drop(buffer);
+    return result;
+}
+
+void wm_view_before_commit(struct wm_view* view, struct wlr_surface* surface, int offset_x, int offset_y, int width, int height){
+    if(get_snapshot_opacity(view) <= 0.) clear_snapshot(view);
+
+    if(!view->mapped || width < 2 || height < 2 || view->super.wm_server->wm_config->resize_blend_time <= 0.) return;
+    if(surface->pending.width == surface->current.width && surface->pending.height == surface->current.height) return;
+    if(surface->pending.width < 2 || surface->pending.height < 2) return;
+
+    /* No blending needed if it is not displayed scaled, e.g. during an interactive resize */
+    double x, y, w, h;
+    wm_content_get_box(&view->super, &x, &y, &w, &h);
+    if(fabs(w / width - 1.) < 0.02 && fabs(h / height - 1.) < 0.02) return;
+
+    clear_snapshot(view);
+    view->snapshot.texture = take_snapshot(view, surface, offset_x, offset_y, width, height);
+    view->snapshot.started_msec = now_msec();
+}
 
 void wm_view_base_init(struct wm_view* view, struct wm_server* server){
     wm_content_init(&view->super, server);
@@ -37,10 +148,13 @@ void wm_view_base_init(struct wm_view* view, struct wm_server* server){
 
     wl_array_init(&view->surfaces);
     wl_array_init(&view->surfaces_changed);
+    view->snapshot.texture = NULL;
 }
 
 static void wm_view_base_destroy(struct wm_content* super){
     struct wm_view* view = wm_cast(wm_view, super);
+
+    clear_snapshot(view);
 
     (view->vtable->destroy)(view);
     wl_array_release(&view->surfaces);
@@ -139,6 +253,28 @@ static void render_surface(struct wlr_surface *surface, int sx, int sy,
 }
 
 
+static void render_snapshot(struct wm_view* view, struct render_data* rdata, double display_width, double display_height, double opacity){
+    double scale = rdata->output->wlr_output->scale;
+
+    /* Same place as what is actually the window now */
+    int offset_x, offset_y;
+    wm_view_get_offset(view, &offset_x, &offset_y);
+    struct wlr_box box = {
+        .x = round((rdata->x + offset_x * rdata->x_scale) * scale),
+        .y = round((rdata->y + offset_y * rdata->y_scale) * scale),
+        .width = round(display_width * scale),
+        .height = round(display_height * scale)};
+    struct wlr_box mask = {
+        .x = round(rdata->mask_x * scale),
+        .y = round(rdata->mask_y * scale),
+        .width = round(rdata->mask_w * scale),
+        .height = round(rdata->mask_h * scale)};
+    if(box.width < 1 || box.height < 1) return;
+
+    wm_renderer_render_texture_at(rdata->output->wm_server->wm_renderer, rdata->damage, NULL, view->snapshot.texture, &box,
+                                  rdata->opacity * opacity, &mask, rdata->corner_radius * scale, rdata->lock_perc);
+}
+
 static void wm_view_render(struct wm_content* super, struct wm_output* output, pixman_region32_t* output_damage, struct timespec now){
     struct wm_view* view = wm_cast(wm_view, super);
 
@@ -180,6 +316,14 @@ static void wm_view_render(struct wm_content* super, struct wm_output* output, p
 
 
     wm_view_for_each_surface(view, render_surface, &rdata);
+
+    double snapshot_opacity = get_snapshot_opacity(view);
+    if(snapshot_opacity > 0.){
+        render_snapshot(view, &rdata, display_width, display_height, snapshot_opacity);
+        wm_layout_damage_from(view->super.wm_server->wm_layout, &view->super, NULL);
+    }else{
+        clear_snapshot(view);
+    }
 }
 
 
