@@ -46,7 +46,12 @@ void wm_content_set_output(struct wm_content* content, int key, struct wlr_outpu
     }
 
     if(!res && (outp || key>=0)){
-        wlr_log(WLR_ERROR, "Invalid output (%d) given to wm_content_set_output", key);
+        /*
+         * Keys are given anew whenever the layout changes, this one is not up to date yet. Stay on the current output, otherwise
+         * there would be no way to tell afterwards which one it has been
+         */
+        wlr_log(WLR_DEBUG, "Outdated output (%d) given to wm_content_set_output", key);
+        return;
     }
 
     if(res == content->fixed_output){
