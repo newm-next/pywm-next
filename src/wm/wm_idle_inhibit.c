@@ -7,6 +7,8 @@
 
 #include "wm/wm_server.h"
 #include "wm/wm_view.h"
+#include "wm/wm_content.h"
+#include "wm/wm_util.h"
 #include "wm/wm_idle_inhibit.h"
 
 static void handle_destroy(struct wl_listener* listener, void* data){
@@ -34,8 +36,13 @@ void wm_idle_inhibitor_init(struct wm_idle_inhibitor* inhibitor, struct wm_idle_
 void wm_idle_inhibitor_destroy(struct wm_idle_inhibitor* inhibitor){
     wl_list_remove(&inhibitor->destroy.link);
 
-    if(inhibitor->view){
-        wm_view_set_inhibiting_idle(inhibitor->view, false);
+    /* The view might be gone already, e.g. if the client exits */
+    struct wm_content* content;
+    wl_list_for_each(content, &inhibitor->parent->wm_server->wm_contents, link){
+        if(inhibitor->view && wm_content_is_view(content) && wm_cast(wm_view, content) == inhibitor->view){
+            wm_view_set_inhibiting_idle(inhibitor->view, false);
+            break;
+        }
     }
 }
 
