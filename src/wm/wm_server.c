@@ -58,15 +58,10 @@ static void handle_request_activate(struct wl_listener* listener, void* data){
     struct wm_server* server = wl_container_of(listener, server, request_activate);
     struct wlr_xdg_activation_v1_request_activate_event* event = data;
 
-    /* Only on behalf of the user: the token has to stem from an input event */
-    if(!event->token->seat){
-        wlr_log(WLR_DEBUG, "Server: Ignoring activation request without user interaction");
-        return;
-    }
-
+    /* Only on behalf of the user if the token stems from an input event */
     struct wm_view* view = wm_server_view_for_surface(server, event->surface);
     if(view && view->mapped){
-        wm_callback_view_event(view, "request_activate");
+        wm_callback_view_event(view, event->token->seat ? "request_activate" : "request_attention");
     }
 }
 

@@ -47,6 +47,9 @@ struct wm_view_xwayland {
 
     struct wl_listener request_configure;
     struct wl_listener set_parent;
+    struct wl_listener set_hints;
+    struct wl_listener request_activate;
+    struct wl_listener request_demands_attention;
     struct wl_listener associate;
     struct wl_listener dissociate;
     struct wl_listener map;

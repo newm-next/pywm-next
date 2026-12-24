@@ -59,6 +59,8 @@ class PyWMViewUpstreamState:
         self.fixed_output = fixed_output
 
     def is_update(self, other: PyWMViewUpstreamState) -> bool:
+        if self.is_mapped != other.is_mapped:
+            return True
         if self.is_floating != other.is_floating:
             return True
         if self.size_constraints != other.size_constraints:

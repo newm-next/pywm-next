@@ -49,6 +49,8 @@ struct wm_config {
     int xcursor_size;
 
     int focus_follows_mouse;
+    /* Focus only if the pointer moves to another view, not with every movement. Leaves focus set by other means alone */
+    bool focus_on_enter_only;
 
     /* Seconds to blend from the old to the new contents of a view resized during an animation, 0 to disable */
     double resize_blend_time;

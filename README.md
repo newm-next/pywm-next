@@ -62,7 +62,7 @@ Besides the core protocol and `xdg-shell`:
 | Bars, launchers, ...         | `wlr-layer-shell`                                                                                 |
 | Games, virtual machines      | `pointer-constraints`, `relative-pointer`                                                         |
 | Cursor, touchpad             | `cursor-shape`, `pointer-gestures`                                                                |
-| Focusing on behalf of the user | `xdg-activation` (event `request_activate` of the view, only with a token stemming from input)  |
+| Focusing on behalf of the user | `xdg-activation` (event `request_activate` of the view, only with a token stemming from input; otherwise, as well as for XWayland, `request_attention`)  |
 | Clipboard                    | `primary-selection`, `ext-data-control`, `wlr-data-control`                                       |
 | Idle                         | `idle-inhibit`, `ext-idle-notify`                                                                 |
 | Screenshots, recording       | `wlr-screencopy`, `wlr-export-dmabuf`                                                             |
@@ -95,6 +95,7 @@ Configuration is handled via key-value pairs given to the `PyWM` contructor:
 | `tap_to_click`                  | `True`     | Boolean: On tocuhpads use tap for click enter                                                           |
 | `natural_scroll`                | `True`     | Boolean: On touchpads use natural scrolling enter                                                       |
 | `focus_follows_mouse`           | `True`     | Boolean: `Focus` window upon mouse enter                                                                |
+| `focus_on_enter_only`           | `False`    | Boolean: Do so only if the mouse gets to another window, not with every movement                        |
 | `resize_blend_time`             | `0.15`     | Number: Seconds to blend from the old into the new contents of a window resized while animated (or 0)   |
 | `contstrain_popups_to_toplevel` | `False`    | Boolean: Try to keep popups contrained within their window                                              |
 | `encourage_csd`                 | `True`     | Boolean: Encourage clients to show client-side-decorations (see `wlr_server_decoration_manager`)        |

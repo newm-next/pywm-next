@@ -307,7 +307,11 @@ bool wm_seat_dispatch_motion(struct wm_seat* seat, double x, double y, uint32_t 
 
         if(seat->wm_server->wm_config->focus_follows_mouse){
             /* Automatically focus surface on mouse enter  */
-            wm_seat_focus_surface(seat, surface);
+            struct wlr_surface* prev = seat->wlr_seat->pointer_state.focused_surface;
+            if(!seat->wm_server->wm_config->focus_on_enter_only || !prev ||
+                    wm_server_view_for_surface(seat->wm_server, prev) != wm_server_view_for_surface(seat->wm_server, surface)){
+                wm_seat_focus_surface(seat, surface);
+            }
         }
 
         /* Guard mouse focus */

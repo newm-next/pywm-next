@@ -132,9 +132,8 @@ static void handle_map(struct wl_listener* listener, void* data){
 
     view->super.mapped = true;
 
-    wm_layout_damage_from(
-        view->super.super.wm_server->wm_layout,
-        &view->super.super, NULL);
+    /* Python gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
+    wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
 
 

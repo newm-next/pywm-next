@@ -191,6 +191,27 @@ static void handle_set_parent(struct wl_listener* listener, void* data){
     try_to_find_parent(view);
 }
 
+/* Anything X11 clients can do to be noticed ends up in the same event */
+static void request_attention(struct wm_view_xwayland* view){
+    if(view->super.mapped) wm_callback_view_event(&view->super, "request_attention");
+}
+
+static void handle_set_hints(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland* view = wl_container_of(listener, view, set_hints);
+    xcb_icccm_wm_hints_t* hints = view->wlr_xwayland_surface->hints;
+    if(hints && xcb_icccm_wm_hints_get_urgency(hints)) request_attention(view);
+}
+
+static void handle_request_activate(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland* view = wl_container_of(listener, view, request_activate);
+    request_attention(view);
+}
+
+static void handle_request_demands_attention(struct wl_listener* listener, void* data){
+    struct wm_view_xwayland* view = wl_container_of(listener, view, request_demands_attention);
+    request_attention(view);
+}
+
 static void handle_map(struct wl_listener* listener, void* data){
     struct wm_view_xwayland* view = wl_container_of(listener, view, map);
 
@@ -206,9 +227,8 @@ static void handle_map(struct wl_listener* listener, void* data){
     }
     view->super.mapped = true;
 
-    wm_layout_damage_from(
-        view->super.super.wm_server->wm_layout,
-        &view->super.super, NULL);
+    /* Python gets to know about this with the next frame - there has to be one, even if there is nothing to be seen (yet) */
+    wm_layout_damage_whole(view->super.super.wm_server->wm_layout);
 }
 
 static void handle_unmap(struct wl_listener* listener, void* data){
@@ -298,6 +318,15 @@ void wm_view_xwayland_init(struct wm_view_xwayland* view, struct wm_server* serv
     view->set_parent.notify = &handle_set_parent;
     wl_signal_add(&surface->events.set_parent, &view->set_parent);
 
+    view->set_hints.notify = &handle_set_hints;
+    wl_signal_add(&surface->events.set_hints, &view->set_hints);
+
+    view->request_activate.notify = &handle_request_activate;
+    wl_signal_add(&surface->events.request_activate, &view->request_activate);
+
+    view->request_demands_attention.notify = &handle_request_demands_attention;
+    wl_signal_add(&surface->events.request_demands_attention, &view->request_demands_attention);
+
     view->associate.notify = &handle_associate;
     wl_signal_add(&surface->events.associate, &view->associate);
 
@@ -337,6 +366,9 @@ static void wm_view_xwayland_destroy(struct wm_view* super){
 
     wl_list_remove(&view->request_configure.link);
     wl_list_remove(&view->set_parent.link);
+    wl_list_remove(&view->set_hints.link);
+    wl_list_remove(&view->request_activate.link);
+    wl_list_remove(&view->request_demands_attention.link);
     wl_list_remove(&view->associate.link);
     handle_dissociate(&view->dissociate, NULL);
     wl_list_remove(&view->dissociate.link);
