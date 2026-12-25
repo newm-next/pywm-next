@@ -75,6 +75,8 @@ void wm_layout_init(struct wm_layout* layout, struct wm_server* server){
     wl_list_init(&layout->wm_outputs);
     layout->paused = false;
     wl_list_init(&layout->wm_outputs_paused);
+    wl_list_init(&layout->wm_outputs_disabled);
+    layout->update_disabled = NULL;
 
     layout->wlr_output_layout = wlr_output_layout_create(server->wl_display);
     assert(layout->wlr_output_layout);
@@ -84,6 +86,7 @@ void wm_layout_init(struct wm_layout* layout, struct wm_server* server){
 }
 
 void wm_layout_destroy(struct wm_layout* layout) {
+    if(layout->update_disabled) wl_event_source_remove(layout->update_disabled);
     wl_list_remove(&layout->change.link);
 }
 
@@ -96,6 +99,60 @@ static void place(struct wm_layout* layout, struct wm_output* output){
         wlr_log(WLR_INFO, "Layout: Placing at %d / %d", config->pos_x, config->pos_y);
         wlr_output_layout_add(layout->wlr_output_layout, output->wlr_output, config->pos_x, config->pos_y);
     }
+}
+
+static bool is_disabled(struct wm_layout* layout, const char* name){
+    struct wm_config_output* config = wm_config_find_output(layout->wm_server->wm_config, name);
+    return config && !strcmp(config->name, name) && config->disabled;
+}
+
+/* There has to be something to look at */
+static bool should_disable(struct wm_layout* layout, const char* name){
+    if(!is_disabled(layout, name)) return false;
+
+    struct wm_output* it;
+    wl_list_for_each(it, &layout->wm_outputs, link){
+        if(!is_disabled(layout, it->wlr_output->name)) return true;
+    }
+    wl_list_for_each(it, &layout->wm_outputs_paused, link){
+        if(it->paused_name && !is_disabled(layout, it->paused_name)) return true;
+    }
+    return false;
+}
+
+static void update_disabled(struct wm_layout* layout){
+    if(layout->paused) return;
+
+    struct wm_output *it, *tmp;
+    /* On first, at no time there should be none at all */
+    wl_list_for_each_safe(it, tmp, &layout->wm_outputs_disabled, link){
+        if(should_disable(layout, it->wlr_output->name)) continue;
+        it->disabled = false;
+        wl_list_remove(&it->link);
+        wl_list_insert(&layout->wm_outputs, &it->link);
+        wm_output_reconfigure(it);
+        place(layout, it);
+    }
+    wl_list_for_each_safe(it, tmp, &layout->wm_outputs, link){
+        if(!should_disable(layout, it->wlr_output->name)) continue;
+        it->disabled = true;
+        wl_list_remove(&it->link);
+        wl_list_insert(&layout->wm_outputs_disabled, &it->link);
+        wlr_output_layout_remove(layout->wlr_output_layout, it->wlr_output);
+        wm_output_reconfigure(it);
+    }
+}
+
+static void handle_update_disabled(void* data){
+    struct wm_layout* layout = data;
+    layout->update_disabled = NULL;
+    update_disabled(layout);
+}
+
+/* Not within the callbacks of wlroots about outputs coming and going */
+static void schedule_update_disabled(struct wm_layout* layout){
+    if(layout->update_disabled) return;
+    layout->update_disabled = wl_event_loop_add_idle(layout->wm_server->wl_event_loop, handle_update_disabled, layout);
 }
 
 void wm_layout_add_output(struct wm_layout* layout, struct wlr_output* out){
@@ -117,14 +174,24 @@ void wm_layout_add_output(struct wm_layout* layout, struct wlr_output* out){
         output->key = -1;
     }
 
+    output->disabled = should_disable(layout, out->name);
     if(!wm_output_init(output, layout->wm_server, layout, out)) return;
+    if(output->disabled){
+        wl_list_insert(&layout->wm_outputs_disabled, &output->link);
+        return;
+    }
     wl_list_insert(&layout->wm_outputs, &output->link);
 
     place(layout, output);
+    schedule_update_disabled(layout);
 }
 
 void wm_layout_remove_output(struct wm_layout* layout, struct wm_output* output){
     update_paused(layout);
+    if(output->disabled){
+        output->wlr_output = NULL;
+        return;
+    }
     if(layout->paused){
         output->paused_name = strdup(output->wlr_output->name);
         wl_list_insert(&layout->wm_outputs_paused, &output->link);
@@ -132,9 +199,12 @@ void wm_layout_remove_output(struct wm_layout* layout, struct wm_output* output)
 
     wlr_output_layout_remove(layout->wlr_output_layout, output->wlr_output);
     output->wlr_output = NULL;
+    schedule_update_disabled(layout);
 }
 
 void wm_layout_reconfigure(struct wm_layout* layout){
+    update_disabled(layout);
+
     struct wm_output* output;
     wl_list_for_each(output, &layout->wm_outputs, link){
         wm_output_reconfigure(output);
@@ -174,6 +244,7 @@ void wm_layout_resume(struct wm_layout* layout){
     /* wlroots moves the cursor to whichever output is there first */
     wlr_cursor_warp_closest(layout->wm_server->wm_seat->wm_cursor->wlr_cursor, NULL,
             layout->paused_cursor_x, layout->paused_cursor_y);
+    schedule_update_disabled(layout);
 
     /* Clients only know about the previous outputs */
     struct wm_content* content;

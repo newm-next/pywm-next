@@ -90,6 +90,8 @@ Configuration is handled via key-value pairs given to the `PyWM` contructor:
 | `output.mHz`                    | `0`        | Integer: Output refresh rate in milli Hertz (or zero to use preferred)                                  |
 | `output.pos_x`                  | `None`     | Integer: Output position x in layout (or None to be placed automatically)                               |
 | `output.pos_y`                  | `None`     | Integer: Output position y in layout (or None to be placed automatically)                               |
+| `output.transform`              | `0`        | Integer: Rotation of the output as `wl_output.transform` (0 to 3: 0, 90, 180, 270 degrees counter-clockwise) |
+| `output.enabled`                | `True`     | Boolean: Turn it off if False, as if it was not there. Ignored as long as there is no other output       |
 | `xcursor_theme`                 |            | String: `XCursor` theme (if not set, read from; if set, exported to `XCURSOR_THEME`)                    |
 | `xcursor_size`                  | `24`       | Integer: `XCursor` size  (if not set, read from; if set, exported to `XCURSOR_SIZE`)                    |
 | `tap_to_click`                  | `True`     | Boolean: On tocuhpads use tap for click enter                                                           |

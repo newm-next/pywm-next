@@ -28,6 +28,13 @@ struct wm_layout {
     double paused_cursor_x;
     double paused_cursor_y;
 
+    /*
+     * Turned off by configuration - neither part of the layout, nor known to clients or python. If all others are
+     * gone they are used nevertheless.
+     */
+    struct wl_list wm_outputs_disabled; // wm_output::link
+    struct wl_event_source* update_disabled;
+
     struct wl_listener change;
 
     int refresh_master_output;

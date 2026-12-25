@@ -100,7 +100,7 @@ void wm_config_set_xcursor_size(struct wm_config* config, int xcursor_size){
 
 void wm_config_add_output(struct wm_config *config, const char *name,
                           double scale, int width, int height, int mHz,
-                          int pos_x, int pos_y, enum wl_output_transform transform) {
+                          int pos_x, int pos_y, enum wl_output_transform transform, bool disabled) {
     if(!name){
         wlr_log(WLR_ERROR, "Cannot add output config without name");
         return;
@@ -115,6 +115,7 @@ void wm_config_add_output(struct wm_config *config, const char *name,
     new->pos_x = pos_x;
     new->pos_y = pos_y;
     new->transform = transform;
+    new->disabled = disabled;
     wl_list_insert(&config->outputs, &new->link);
 }
 

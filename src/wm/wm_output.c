@@ -36,7 +36,7 @@ static void handle_commit(struct wl_listener *listener, void *data) {
     struct wm_output *output = wl_container_of(listener, output, commit);
     struct wlr_output_event_commit *event = data;
 
-    if(event->state->committed & (WLR_OUTPUT_STATE_MODE | WLR_OUTPUT_STATE_SCALE | WLR_OUTPUT_STATE_TRANSFORM)){
+    if(!output->disabled && event->state->committed & (WLR_OUTPUT_STATE_MODE | WLR_OUTPUT_STATE_SCALE | WLR_OUTPUT_STATE_TRANSFORM)){
         wm_output_damage_whole(output);
     }
 }
@@ -211,6 +211,7 @@ static bool render(struct wm_output *output, struct timespec now) {
 
 static void handle_frame(struct wl_listener *listener, void *data) {
     struct wm_output *output = wl_container_of(listener, output, frame);
+    if(output->disabled) return;
 
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -265,6 +266,18 @@ void wm_output_override_name(const char* name){
 }
 
 static double configure(struct wm_output* output){
+    if(output->disabled){
+        struct wlr_output_state off;
+        wlr_output_state_init(&off);
+        wlr_output_state_set_enabled(&off, false);
+        wlr_log(WLR_INFO, "Output: Turning off %s", output->wlr_output->name);
+        if(output->wlr_output->enabled && !wlr_output_commit_state(output->wlr_output, &off)){
+            wlr_log(WLR_INFO, "Output: Could not commit");
+        }
+        wlr_output_state_finish(&off);
+        return 1.;
+    }
+
     struct wm_config_output* config = wm_config_find_output(output->wm_layout->wm_server->wm_config, output->wlr_output->name);
     double dpi = 0.;
 

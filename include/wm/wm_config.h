@@ -28,6 +28,9 @@ struct wm_config_output {
     int pos_y;
 
     enum wl_output_transform transform;
+
+    /* Turned off, unless there is no other one */
+    bool disabled;
 };
 
 struct wm_config {
@@ -72,7 +75,7 @@ void wm_config_set_xcursor_theme(struct wm_config* config, const char* xcursor_t
 void wm_config_set_xcursor_size(struct wm_config* config, int xcursor_size);
 void wm_config_add_output(struct wm_config *config, const char *name,
                           double scale, int width, int height, int mHz,
-                          int pos_x, int pos_y, enum wl_output_transform transform);
+                          int pos_x, int pos_y, enum wl_output_transform transform, bool disabled);
 struct wm_config_output *wm_config_find_output(struct wm_config *config,
                                                const char *name);
 void wm_config_destroy(struct wm_config *config);

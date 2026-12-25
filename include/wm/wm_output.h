@@ -24,6 +24,7 @@ struct wm_output {
     float layout_scale;
 
     char* paused_name; // See wm_layout::wm_outputs_paused
+    bool disabled; // See wm_layout::wm_outputs_disabled
 
     struct wlr_output* wlr_output;
     struct wlr_damage_ring wlr_damage_ring; // In buffer-local coordinates
