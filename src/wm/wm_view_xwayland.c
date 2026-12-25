@@ -456,7 +456,7 @@ static void wm_view_xwayland_set_maximized(struct wm_view* super, bool maximized
 static void wm_view_xwayland_set_activated(struct wm_view* super, bool activated){
     struct wm_view_xwayland* view = wm_cast(wm_view_xwayland, super);
     wlr_xwayland_surface_activate(view->wlr_xwayland_surface, activated);
-    if(activated)
+    if(activated && !view->wlr_xwayland_surface->override_redirect)
         wlr_xwayland_surface_restack(view->wlr_xwayland_surface, NULL, XCB_STACK_MODE_ABOVE);
 }
 
