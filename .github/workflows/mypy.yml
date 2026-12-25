@@ -2,18 +2,24 @@ name: Mypy
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     name: Mypy
     steps:
-    - uses: actions/checkout@v1
-    - name: Set up Python 3.9
-      uses: actions/setup-python@v1
+    - uses: actions/checkout@v7
+    - name: Set up Python
+      uses: actions/setup-python@v7
       with:
-        python-version: 3.9
+        python-version: '3.14'
     - name: Install Dependencies
       run: |
+        # pycairo is built from source
+        sudo apt-get update
+        sudo apt-get install -y libcairo2-dev pkg-config
         pip install mypy
         pip install -r requirements.txt
     - name: mypy
