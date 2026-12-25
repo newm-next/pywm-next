@@ -10,6 +10,7 @@ primitive_shaders = [
   'rect',
   'rounded_corners_rect',
   'rounded_corners_border',
+  'reactive_border',
   'corner',
   'shadow'
 ]
