@@ -24,11 +24,42 @@ static void handle_destroy(struct wl_listener* listener, void* data){
     wm_keyboard_destroy(keyboard);
 }
 
+static void add_captured(struct wm_keyboard* keyboard, uint32_t keycode){
+    if(keyboard->n_captured < WLR_KEYBOARD_KEYS_CAP){
+        keyboard->captured[keyboard->n_captured++] = keycode;
+    }
+}
+
+static bool is_captured(struct wm_keyboard* keyboard, uint32_t keycode){
+    for(size_t i=0; i<keyboard->n_captured; i++){
+        if(keyboard->captured[i] == keycode) return true;
+    }
+    return false;
+}
+
+static void remove_captured(struct wm_keyboard* keyboard, uint32_t keycode){
+    for(size_t i=0; i<keyboard->n_captured; i++){
+        if(keyboard->captured[i] == keycode){
+            keyboard->captured[i] = keyboard->captured[--keyboard->n_captured];
+            return;
+        }
+    }
+}
+
 static void handle_key(struct wl_listener* listener, void* data){
     struct wm_keyboard* keyboard = wl_container_of(listener, keyboard, key);
     struct wlr_keyboard_key_event* event = data;
 
     wm_seat_notify_activity(keyboard->wm_seat);
+
+    /*
+     * Until it is known what happens to a key it counts as captured, as the callback might move the focus: The next client is told
+     * which keys are pressed, and would wait for the release of this one forever
+     */
+    bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    bool was_captured = is_captured(keyboard, event->keycode);
+    remove_captured(keyboard, event->keycode);
+    if(pressed) add_captured(keyboard, event->keycode);
 
     xkb_keycode_t keycode = event->keycode + 8;
     size_t keysyms_len;
@@ -74,9 +105,14 @@ static void handle_key(struct wl_listener* listener, void* data){
         }
     }
 
-    if(wm_callback_key(event, keys)){
+    bool captured = wm_callback_key(event, keys);
+    if(pressed){
+        if(captured) return;
+        remove_captured(keyboard, event->keycode);
+    }else if(was_captured){
         return;
     }
+    /* Clients have seen this key being pressed, so they need the release no matter what */
 
     wm_seat_dispatch_key(keyboard->wm_seat, keyboard->wlr_keyboard, event);
 }
@@ -96,6 +132,7 @@ static void handle_modifiers(struct wl_listener* listener, void* data){
  */
 void wm_keyboard_init(struct wm_keyboard* keyboard, struct wm_seat* seat, struct wlr_input_device* input_device){
     keyboard->wm_seat = seat;
+    keyboard->n_captured = 0;
     keyboard->wlr_input_device = input_device;
     keyboard->wlr_keyboard = wlr_keyboard_from_input_device(input_device);
 
@@ -110,6 +147,15 @@ void wm_keyboard_init(struct wm_keyboard* keyboard, struct wm_seat* seat, struct
 
     keyboard->modifiers.notify = handle_modifiers;
     wl_signal_add(&keyboard->wlr_keyboard->events.modifiers, &keyboard->modifiers);
+}
+
+size_t wm_keyboard_get_client_keycodes(struct wm_keyboard* keyboard, uint32_t keycodes[WLR_KEYBOARD_KEYS_CAP]){
+    size_t n = 0;
+    for(size_t i=0; i<keyboard->wlr_keyboard->num_keycodes; i++){
+        uint32_t keycode = keyboard->wlr_keyboard->keycodes[i];
+        if(!is_captured(keyboard, keycode)) keycodes[n++] = keycode;
+    }
+    return n;
 }
 
 void wm_keyboard_destroy(struct wm_keyboard* keyboard){

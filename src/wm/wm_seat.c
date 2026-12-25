@@ -257,8 +257,13 @@ void wm_seat_focus_surface(struct wm_seat* seat, struct wlr_surface* surface){
         wm_view_set_activated(view, true);
         struct wlr_keyboard* keyboard = wlr_seat_get_keyboard(seat->wlr_seat);
         if(keyboard){
-            wlr_seat_keyboard_notify_enter(seat->wlr_seat, surface,
-                    keyboard->keycodes, keyboard->num_keycodes, &keyboard->modifiers);
+            uint32_t keycodes[WLR_KEYBOARD_KEYS_CAP];
+            size_t n_keycodes = 0;
+            struct wm_keyboard* it;
+            wl_list_for_each(it, &seat->wm_keyboards, link){
+                if(it->wlr_keyboard == keyboard) n_keycodes = wm_keyboard_get_client_keycodes(it, keycodes);
+            }
+            wlr_seat_keyboard_notify_enter(seat->wlr_seat, surface, keycodes, n_keycodes, &keyboard->modifiers);
         }else{
             /* No keyboard right now (e.g. unplugged) - still move the focus, otherwise the next one types into the previous surface */
             wlr_seat_keyboard_notify_enter(seat->wlr_seat, surface, NULL, 0, NULL);
