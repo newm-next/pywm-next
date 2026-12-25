@@ -2,6 +2,8 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <unistd.h>
+#include <sys/eventfd.h>
 #include <wayland-server.h>
 #include <wlr/backend.h>
 #include <wlr/backend/drm.h>
@@ -349,7 +351,7 @@ static int callback_timer_handler(void* data){
     return 0;
 }
 
-void wm_server_set_constant_damage_mode(struct wm_server* server, int mode){
+static void apply_constant_damage_mode(struct wm_server* server, int mode){
     if(mode == 1 && server->constant_damage_mode == 0){
         DEBUG_PERFORMANCE(enter_constant_damage, 0);
         wl_event_source_timer_update(server->callback_timer, 1);
@@ -357,8 +359,35 @@ void wm_server_set_constant_damage_mode(struct wm_server* server, int mode){
     }else if(mode == 0 && server->constant_damage_mode != 0){
         DEBUG_PERFORMANCE(exit_constant_damage, 0);
         server->constant_damage_mode = 0;
-    }else if(mode == 2){
-        wl_event_source_timer_update(server->callback_timer, 1);
+    }
+}
+
+static int handle_damage_request(int fd, uint32_t mask, void* data){
+    struct wm_server* server = data;
+
+    uint64_t count;
+    if(read(fd, &count, sizeof(count)) < 0) return 0;
+
+    int mode = atomic_exchange(&server->damage_mode_requested, -1);
+    bool update = atomic_exchange(&server->damage_update_requested, false);
+    if(mode >= 0) apply_constant_damage_mode(server, mode);
+    if(update) wl_event_source_timer_update(server->callback_timer, 1);
+
+    return 0;
+}
+
+/*
+ * Python calls this from its own threads, but nothing of libwayland may be used outside of the one running the event loop:
+ * Changing a timer while it is dispatching corrupts its timers
+ */
+void wm_server_set_constant_damage_mode(struct wm_server* server, int mode){
+    /* An update is due even if the mode is left again right away */
+    if(mode != 0) atomic_store(&server->damage_update_requested, true);
+    if(mode == 0 || mode == 1) atomic_store(&server->damage_mode_requested, mode);
+
+    uint64_t one = 1;
+    if(write(server->damage_request_fd, &one, sizeof(one)) < 0){
+        wlr_log(WLR_ERROR, "Server: Could not request an update");
     }
 }
 
@@ -521,6 +550,13 @@ void wm_server_init(struct wm_server* server, struct wm_config* config){
     server->callback_timer = wl_event_loop_add_timer(
         server->wl_event_loop, callback_timer_handler, server);
 
+    atomic_init(&server->damage_mode_requested, -1);
+    atomic_init(&server->damage_update_requested, false);
+    server->damage_request_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    assert(server->damage_request_fd >= 0);
+    server->damage_request_source = wl_event_loop_add_fd(
+        server->wl_event_loop, server->damage_request_fd, WL_EVENT_READABLE, handle_damage_request, server);
+
     server->lock_perc = 0.0;
 
     server->wlr_xcursor_manager = NULL;
@@ -551,6 +587,9 @@ void wm_server_destroy(struct wm_server* server){
     wl_list_remove(&server->set_gamma.link);
     wl_list_remove(&server->request_activate.link);
     wl_event_source_remove(server->callback_timer);
+    wl_event_source_remove(server->damage_request_source);
+    close(server->damage_request_fd);
+    server->damage_request_fd = -1;
 
 #ifdef WM_HAS_XWAYLAND
     if(server->wlr_xwayland){

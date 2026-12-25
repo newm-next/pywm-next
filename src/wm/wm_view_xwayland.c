@@ -17,6 +17,14 @@
 
 struct wm_view_vtable wm_view_xwayland_vtable;
 
+/* X11 clients are free to declare windows transient for themselves or for each other, following parents has to come to an end though */
+static bool is_descendant(struct wm_view_xwayland* view, struct wm_view_xwayland* of){
+    for(; view; view = view->parent){
+        if(view == of) return true;
+    }
+    return false;
+}
+
 static void try_to_find_parent(struct wm_view_xwayland* view){
     struct wm_view_xwayland* parent = NULL;
     
@@ -28,6 +36,7 @@ static void try_to_find_parent(struct wm_view_xwayland* view){
             struct wm_view* it_view = wm_cast(wm_view, it);
             if(it_view->vtable != view->super.vtable) continue;
             struct wm_view_xwayland* it_xwayland = wm_cast(wm_view_xwayland, it_view);
+            if(is_descendant(it_xwayland, view)) continue;
             if(it_xwayland->wlr_xwayland_surface->window_id == parent_id){
                 parent = it_xwayland;
                 goto Found;
@@ -52,7 +61,7 @@ static void try_to_find_parent(struct wm_view_xwayland* view){
 
             if(it_view->vtable != view->super.vtable) continue;
             struct wm_view_xwayland* it_xwayland = wm_cast(wm_view_xwayland, it_view);
-            if(it_xwayland == view) continue;
+            if(is_descendant(it_xwayland, view)) continue;
 
             if(it_xwayland->wlr_xwayland_surface->pid == view->wlr_xwayland_surface->pid){
                 parent = it_xwayland;
@@ -111,6 +120,10 @@ static void child_handle_unmap(struct wl_listener* listener, void* data){
 
 static void child_handle_associate(struct wl_listener* listener, void* data){
     struct wm_view_xwayland_child* child = wl_container_of(listener, child, associate);
+
+    /* wlroots emits set_parent before associate, with the surface being there already: child_init has been here then */
+    if(child->associated) return;
+
     struct wlr_surface* surface = child->wlr_xwayland_surface->surface;
 
     wl_signal_add(&surface->events.map, &child->map);
@@ -162,6 +175,8 @@ static void handle_surface_client_commit(struct wl_listener* listener, void* dat
 
 static void handle_associate(struct wl_listener* listener, void* data){
     struct wm_view_xwayland* view = wl_container_of(listener, view, associate);
+    if(view->associated) return;
+
     struct wlr_surface* surface = view->wlr_xwayland_surface->surface;
 
     wl_signal_add(&surface->events.map, &view->map);
@@ -456,6 +471,8 @@ static void wm_view_xwayland_set_maximized(struct wm_view* super, bool maximized
 static void wm_view_xwayland_set_activated(struct wm_view* super, bool activated){
     struct wm_view_xwayland* view = wm_cast(wm_view_xwayland, super);
     wlr_xwayland_surface_activate(view->wlr_xwayland_surface, activated);
+
+    /* Those stay on top anyway, wlroots does not allow to restack them */
     if(activated && !view->wlr_xwayland_surface->override_redirect)
         wlr_xwayland_surface_restack(view->wlr_xwayland_surface, NULL, XCB_STACK_MODE_ABOVE);
 }

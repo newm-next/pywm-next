@@ -1,6 +1,8 @@
 #ifndef WM_SERVER_H
 #define WM_SERVER_H
 
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <time.h>
 #include <wayland-server.h>
 #include <wlr/backend.h>
@@ -78,6 +80,12 @@ struct wm_server{
 
     int constant_damage_mode;
     struct wl_event_source* callback_timer;
+
+    /* Requests by wm_server_set_constant_damage_mode, handled by the event loop */
+    int damage_request_fd;
+    struct wl_event_source* damage_request_source;
+    atomic_int damage_mode_requested; // -1: None
+    atomic_bool damage_update_requested;
 };
 
 void wm_server_init(struct wm_server* server, struct wm_config* config);
@@ -92,6 +100,7 @@ void wm_server_update_contents(struct wm_server* server);
 void wm_server_open_virtual_output(struct wm_server* server, const char* name);
 void wm_server_close_virtual_output(struct wm_server* server, const char* name);
 
+/* The only one which may be called from any thread */
 void wm_server_set_constant_damage_mode(struct wm_server* server, int mode);
 /*
  * Schedule wm_callback_update() after frame present

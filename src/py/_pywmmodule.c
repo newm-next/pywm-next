@@ -235,7 +235,8 @@ static PyObject* _pywm_damage(PyObject* self, PyObject* args){
         return NULL;
     }
 
-    wm_server_set_constant_damage_mode(get_wm()->server, code);
+    /* Threads might still be running after the end */
+    if(get_wm()->server) wm_server_set_constant_damage_mode(get_wm()->server, code);
 
     Py_INCREF(Py_None);
     return Py_None;

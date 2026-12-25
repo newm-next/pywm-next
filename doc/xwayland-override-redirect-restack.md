@@ -6,7 +6,12 @@
 - **pywm-next baseline:** `d95cb4fc50ec905687952ef5986d84ae8955123d`
 - **wlroots submodule:** `4748d7d6088bf598e8f0858f128b9d2c99f3f6e0` (`0.20.3`)
 - **newm-next used for reproduction:** `f8eccbf1f49ee0083af768668222f3922f1ed62e`
-- **Patch status:** source change and analysis only; **not built or runtime-tested yet**
+- **Patch status:** built, and tested with headless compositors (newm-next and
+  fluorite-next) and a synthetic X11 client. Not tested yet with Dunst itself,
+  nor in a session on real hardware
+
+The restack assertion described below is one of three crashes. Fixing it alone
+is not enough, see [Two more crashes](#two-more-crashes).
 
 ## Summary
 
@@ -198,9 +203,50 @@ and may require a dedicated layer/unmanaged-surface policy.
 - **Change the Ghostty binding:** not justified by the log; the failing call
   is in XWayland focus handling.
 
+## Two more crashes
+
+### Menus and tooltips: listeners added twice
+
+An override-redirect window with a parent (same PID, or transient for it) is
+turned into a `wm_view_xwayland_child`. While associating a surface, wlroots
+sets `xsurface->surface`, reads the properties, which emits `set_parent`, and
+emits `associate` only then:
+
+```text
+xwayland_surface_associate()
+  -> set_parent -> try_to_find_parent() -> wm_view_xwayland_child_init()
+       -> child_handle_associate()      /* the surface is there already */
+  -> associate -> child_handle_associate()             /* once again */
+```
+
+Adding a `wl_listener` twice corrupts the lists of the surface. The compositor
+crashes later on, in `wlr_surface_unmap()` or with the assertion
+`wl_list_empty(&surface->events.commit.listener_list)`. Now `associate` is
+ignored if it has been handled already.
+
+### Timers changed by other threads
+
+Not related to XWayland. `damage()` of the Python module is called by threads,
+and used to call `wl_event_source_timer_update()` right there. libwayland is
+not thread-safe, doing so while the event loop dispatches corrupts its timers.
+Requests are passed to the event loop by means of an `eventfd` now.
+
+### Results
+
+| Scenario | Before | After |
+| --- | --- | --- |
+| Override-redirect window without a parent gets activated | assertion | fine |
+| Managed window becomes override-redirect | assertion | fine |
+| Parent of a menu is destroyed, the menu is unmapped | SIGSEGV | fine |
+| Random X11 requests (fluorite-next, newm-next) | assertion | fine |
+| Threads calling `damage()` all the time | abort in libwayland | fine |
+
+As a precaution, windows declared transient for themselves or for each other do
+not end up as their own ancestors anymore.
+
 ## Validation plan
 
-No build or graphical runtime test has been performed for this branch yet.
+What is left to be done is a test in a real session.
 Use an isolated venv or build directory and keep the previous pywm binary so
 that the change can be reverted without reinstalling system packages.
 
@@ -237,5 +283,4 @@ An upstream report should include:
 - the sanitized log excerpt in this document;
 - the exact assertion and the pywm call path;
 - the minimal patch and its limited scope;
-- runtime results from the validation plan, clearly marked as pending until
-  actually performed.
+- the results above, and those of the validation plan once performed.
