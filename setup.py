@@ -37,7 +37,7 @@ class BinaryDistribution(Distribution):
 
 setup(name='pywm',
       distclass=BinaryDistribution,
-      version='0.3.1',
+      version='0.3.2',
       description='wlroots-based Wayland compositor with Python frontend',
       url="https://github.com/jbuchermn/pywm",
       author='Jonas Bucher',

@@ -20,7 +20,7 @@
       packages.pywm-next = (
         pkgs.python3.pkgs.buildPythonPackage rec {
           pname = "pywm";
-          version = "0.3.1";
+          version = "0.3.2";
           pyproject = true;
           build-system = [ pkgs.python3.pkgs.setuptools ];
 
