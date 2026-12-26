@@ -1,7 +1,7 @@
 import subprocess
 import glob
 import shutil
-from setuptools import setup
+from setuptools import setup, Distribution
 
 proc = subprocess.Popen(["meson", "build"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 stdout, stderr = proc.communicate()
@@ -26,7 +26,17 @@ if so is not None:
 else:
     raise Exception("Fatal: Could not find shared library")
 
+
+class BinaryDistribution(Distribution):
+    """
+    The library is not known to setuptools, but depends on architecture and Python version nevertheless
+    """
+    def has_ext_modules(self):
+        return True
+
+
 setup(name='pywm',
+      distclass=BinaryDistribution,
       version='0.3.1',
       description='wlroots-based Wayland compositor with Python frontend',
       url="https://github.com/jbuchermn/pywm",
